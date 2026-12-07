@@ -19,6 +19,9 @@ import SystemConfiguration
 /// replaces this computer's key instead of taking another place.
 ///   {"cmd":"snap","seq":N,"body":"<snapshot>","sig":"<hex>"} -> {"ok":N} | {"ok":N,"need":["vscode"]} | {"err":"auth"}
 /// sig = HMAC-SHA256(key, "\(seq)\n\(body)"), seq is a millisecond timestamp and must increase.
+/// Over Bluetooth, answers also carry "host":"qitai-xxxxxx" while the display is on Wi-Fi. We then connect to
+/// <host>.local:7788 over TCP, send the same lines there and let go of Bluetooth for other computers;
+/// if the network fails we go back to Bluetooth and try the network again a minute later.
 /// "need" lists tool icons the display does not have yet. Each is sent as a few messages to its 栖台 app:
 ///   {"cmd":"msg","app":"qitai","seq":N,"body":"<part>","sig":"<hex>"}, sig = HMAC-SHA256(key, "\(seq)\nqitai\n\(body)")
 ///   part = {"icon":"vscode","part":0,"parts":3,"data":"<base64>"}; the parts together are 48x48 straight RGBA.
@@ -250,6 +253,10 @@ private extension Data {
     private var sendingIcons = false
     private var iconsSent: Set<String> = []       // icons the display took on this connection
     private var usedOpens: Set<String> = []       // "nonce:counter" already acted on
+    private lazy var lan = DisplayLan { [weak self] event in self?.lanEvent(event) }
+    private var lanRetry = Date.distantPast
+    private var requestOnLan = false
+    private var displayHost: String? { defaults.string(forKey: "displayHost") }
 
     init(board: Board, defaults: UserDefaults = .standard) {
         self.board = board
@@ -267,6 +274,7 @@ private extension Data {
                 guard let self, self.enabled else { return }
                 self.board.refreshDailyUsage()
                 self.push()
+                self.tryLan()
             }
         }
         // The tools' state (running / working / waiting for a reply) changes quickly: check every 3 s
@@ -292,6 +300,8 @@ private extension Data {
         }
         enabled = true
         updateConnection(interactive: interactive)
+        if interactive { lanRetry = .distantPast }
+        tryLan()
         if interactive { board.refreshDailyUsage() }
         return status
     }
@@ -305,6 +315,7 @@ private extension Data {
         pendingPush = false
         recentSeqs.removeAll()
         usedOpens.removeAll()
+        lan.close()
         updateConnection()
     }
 
@@ -344,7 +355,7 @@ private extension Data {
         case .rejected: return "配对已失效，请重新配对屏幕"
         case .connected:
             guard paired else { return "已连接，尚未配对" }
-            return "已连接" + (lastSync.map { " · " + $0.formatted(date: .omitted, time: .shortened) + " 已同步" } ?? "")
+            return (lan.ready ? "已通过 Wi-Fi 连接" : "已通过蓝牙连接") + (lastSync.map { " · " + $0.formatted(date: .omitted, time: .shortened) + " 已同步" } ?? "")
         }
     }
 
@@ -426,6 +437,13 @@ private extension Data {
             guard enabled, pairingKey == key else { return }
             if answer?["err"] as? String == "auth" { status = .rejected }
             else if answer?["ok"] != nil { lastSync = Date() }
+            if let host = answer?["host"] as? String, DisplayLan.validHost(host) {
+                if host != displayHost {
+                    defaults.set(host, forKey: "displayHost")
+                    lanRetry = .distantPast
+                }
+                tryLan()
+            }
             if let need = answer?["need"] as? [String] { await sendIcons(need, key: key) }
             if pendingPush {
                 pendingPush = false
@@ -505,18 +523,32 @@ private extension Data {
     }
 
     private func request(_ message: [String: Any]) async -> [String: Any]? {
-        guard !busy, let peripheral, let rx, var data = DisplayLink.line(message) else { return nil }
-        busy = true
-        defer { busy = false }
-        inbox.removeAll()
-        let chunk = max(20, peripheral.maximumWriteValueLength(for: .withoutResponse))
-        while !data.isEmpty {
-            peripheral.writeValue(data.prefix(chunk), for: rx, type: .withResponse)
-            data.removeFirst(min(chunk, data.count))
+        guard !busy, var data = DisplayLink.line(message) else { return nil }
+        // Pairing always goes over Bluetooth: the display only pairs there.
+        if lan.ready, message["cmd"] as? String != "pair" {
+            busy = true
+            requestOnLan = true
+            lan.send(data)
+        } else {
+            guard let peripheral, let rx else { return nil }
+            busy = true
+            requestOnLan = false
+            inbox.removeAll()
+            let chunk = max(20, peripheral.maximumWriteValueLength(for: .withoutResponse))
+            while !data.isEmpty {
+                peripheral.writeValue(data.prefix(chunk), for: rx, type: .withResponse)
+                data.removeFirst(min(chunk, data.count))
+            }
         }
+        defer { busy = false }
+        // The display answers over the network within a fraction of a second. Silence there means the network
+        // is gone (the display may be off Wi-Fi without a chance to say so): drop it and go back to Bluetooth.
+        let onLan = requestOnLan
         let timeout = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 10_000_000_000) } catch { return }
-            self?.answer(nil)
+            do { try await Task.sleep(nanoseconds: onLan ? 4_000_000_000 : 10_000_000_000) } catch { return }
+            guard let self else { return }
+            if onLan { self.lan.close() }
+            self.answer(nil)
         }
         defer { timeout.cancel() }
         return await withCheckedContinuation { reply = $0 }
@@ -529,7 +561,32 @@ private extension Data {
 
     // MARK: Connection
 
-    private var wantsConnection: Bool { pairing != nil || (enabled && paired) }
+    /// Bluetooth is needed for pairing, and to reach the display while the local network does not.
+    private var wantsConnection: Bool { pairing != nil || (enabled && paired && !lan.ready) }
+
+    private func tryLan() {
+        guard enabled, paired, pairing == nil, !lan.ready, !lan.connecting,
+              let host = displayHost, Date() >= lanRetry else { return }
+        lanRetry = Date().addingTimeInterval(60)
+        lan.connect(host: host)
+    }
+
+    private func lanEvent(_ event: DisplayLan.Event) {
+        switch event {
+        case .ready:
+            iconsSent.removeAll()
+            status = .connected
+            updateConnection()  // lets go of Bluetooth
+            push()
+            refreshAppStates()
+        case .closed:
+            if requestOnLan { answer(nil) }
+            if status == .connected, peripheral == nil { status = .searching }
+            updateConnection()  // back to Bluetooth
+        case .line(let line):
+            handleLine(line)
+        }
+    }
 
     private func canUseBluetooth(interactive: Bool) -> Bool {
         switch CBManager.authorization {
@@ -552,7 +609,7 @@ private extension Data {
             rx = nil
             inbox.removeAll()
             answer(nil)
-            status = pendingSave == nil ? .off : .keyUnavailable
+            status = lan.ready ? .connected : pendingSave == nil ? .off : .keyUnavailable
             return
         }
         guard canUseBluetooth(interactive: interactive) else { return }
@@ -577,7 +634,8 @@ private extension Data {
         rx = nil
         inbox.removeAll()
         answer(nil)
-        if status != .rejected || !wantsConnection { status = wantsConnection ? .searching : .off }
+        if lan.ready { if status != .rejected { status = .connected } }
+        else if status != .rejected || !wantsConnection { status = wantsConnection ? .searching : .off }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, self.wantsConnection else { return }
             self.updateConnection()
@@ -589,10 +647,14 @@ private extension Data {
         while let end = inbox.firstIndex(of: 0x0A) {
             let line = inbox[inbox.startIndex..<end]
             inbox.removeSubrange(inbox.startIndex...end)
-            guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-            // Taps on the display arrive unsolicited; everything else answers our last request.
-            if object["open"] != nil { handleOpen(object) } else { answer(object) }
+            handleLine(Data(line))
         }
+    }
+
+    private func handleLine(_ line: Data) {
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
+        // Taps on the display arrive unsolicited; everything else answers our last request.
+        if object["open"] != nil { handleOpen(object) } else { answer(object) }
     }
 }
 

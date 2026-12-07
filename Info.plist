@@ -16,5 +16,6 @@
     <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 </dict></array>
 <key>NSBluetoothAlwaysUsageDescription</key><string>通过蓝牙把额度和今日 Token 同步到桌面屏幕。</string>
+<key>NSLocalNetworkUsageDescription</key><string>屏幕和电脑在同一个 Wi-Fi 里时，直接通过局域网同步，比蓝牙更快。</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
