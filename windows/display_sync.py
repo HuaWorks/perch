@@ -2,7 +2,10 @@
 
 Same protocol as Sources/Features/Display/DisplaySync.swift. Messages are single-line JSON
 written to RX (split by MTU) and answered on TX notifications:
-    {"cmd":"pair","code":"123456"}                          -> {"pair":"ok","key":"<hex>"}
+    {"cmd":"pair","code":"123456","name":"<computer>","device":"<id>"} -> {"pair":"ok","key":"<hex>"}
+        | {"pair":"fail","reason":"code"|"not_pairing"|"full"}
+The display keeps a key for each of up to 4 computers; pairing again with the same device id
+replaces this computer's key instead of taking another place.
     {"cmd":"snap","seq":N,"body":"<snapshot>","sig":"<hex>"} -> {"ok":N} | {"ok":N,"need":["vscode"]} | {"err":"auth"}
 sig = HMAC-SHA256(key, f"{seq}\\n{body}"), seq is a millisecond timestamp and must increase.
 "need" lists tool icons the display does not have yet. Each is sent as a few messages to its 栖台 app:
@@ -18,6 +21,8 @@ import base64
 import hashlib
 import hmac
 import json
+import platform
+import uuid
 import re
 import threading
 import time
@@ -98,6 +103,16 @@ def valid_key(value):
 
 def sign(key_hex, seq, body):
     return hmac.new(bytes.fromhex(key_hex), f"{seq}\n{body}".encode(), hashlib.sha256).hexdigest()
+
+
+def computer_name():
+    """Shown in the display's list of paired computers."""
+    return platform.node() or "Windows"
+
+
+def device_id():
+    """Stable for this computer, so pairing again replaces its key on the display instead of taking another place."""
+    return hashlib.sha256(f"{uuid.getnode()}/{platform.node()}".encode()).hexdigest()[:32]
 
 
 def app_message(key_hex, seq, app, body):
@@ -336,7 +351,7 @@ class DisplaySync:
 
     async def do_pair(self, link):
         code, _ = self.pair_request
-        answer = await link.request({"cmd": "pair", "code": code})
+        answer = await link.request({"cmd": "pair", "code": code, "name": computer_name(), "device": device_id()})
         if answer and answer.get("pair") == "ok" and valid_key(answer.get("key")):
             try:
                 self.save_key(answer["key"])
@@ -350,6 +365,8 @@ class DisplaySync:
             self.status = "connected"
             link.sent = None
             self.finish_pairing(None)
+        elif answer and answer.get("reason") == "full":
+            self.finish_pairing("屏幕已经配对了 4 台电脑。请先在屏幕的设置页删掉一台，再重试")
         elif answer and answer.get("reason") == "not_pairing":
             self.finish_pairing("屏幕不在配对模式。请在屏幕的设置页点「配对」，出现配对码后重试")
         elif answer:
@@ -395,19 +412,20 @@ class DisplaySync:
         for name in names:
             if name not in ICONS.values() or name in link.icons_sent:
                 continue
-            link.icons_sent.add(name)  # Not asked again on this connection if the display failed.
             try:
                 pixels = icon_pixels(DISPLAY_ICONS / f"{name}.png")
             except Exception:
                 pixels = None
             if not pixels:
+                link.icons_sent.add(name)  # Nothing to send; do not read the file again on this connection.
                 continue
             for body in icon_parts(name, pixels):
                 if not self.key:
                     return
                 answer = await link.request(app_message(self.key, self.next_seq(), "qitai", body))
                 if not answer or "ok" not in answer:
-                    return  # Old firmware or a failure: try again on the next connection.
+                    return  # Old firmware or a failure: the display asks again with its next answer.
+            link.icons_sent.add(name)
 
 
     def handle_open(self, request):

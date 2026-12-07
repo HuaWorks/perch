@@ -7,12 +7,16 @@ import LocalAuthentication
 import SwiftUI
 import AppKit
 import ImageIO
+import SystemConfiguration
 
 /// Mirrors quotas, today's tokens and the shortcut tools' state to an ESP32 desk display over Bluetooth LE.
 ///
 /// The display advertises one GATT service. Messages are single-line JSON written to RX
 /// (split by MTU) and answered on TX notifications:
-///   {"cmd":"pair","code":"123456"}                      -> {"pair":"ok","key":"<hex>"}
+///   {"cmd":"pair","code":"123456","name":"<computer>","device":"<id>"} -> {"pair":"ok","key":"<hex>"}
+///     | {"pair":"fail","reason":"code"|"not_pairing"|"full"}
+/// The display keeps a key for each of up to 4 computers; pairing again with the same device id
+/// replaces this computer's key instead of taking another place.
 ///   {"cmd":"snap","seq":N,"body":"<snapshot>","sig":"<hex>"} -> {"ok":N} | {"ok":N,"need":["vscode"]} | {"err":"auth"}
 /// sig = HMAC-SHA256(key, "\(seq)\n\(body)"), seq is a millisecond timestamp and must increase.
 /// "need" lists tool icons the display does not have yet. Each is sent as a few messages to its 栖台 app:
@@ -52,6 +56,17 @@ enum DisplayLink {
     /// A message for one app on the display: the app id is signed too, so it cannot be redirected.
     static func appMessage(key: Data, seq: Int64, app: String, body: String) -> [String: Any] {
         ["cmd": "msg", "app": app, "seq": seq, "body": body, "sig": signature(key: key, seq: seq, body: "\(app)\n\(body)")]
+    }
+
+    /// Shown in the display's list of paired computers.
+    static var computerName: String { (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Mac" }
+
+    /// A random id kept for this computer, so pairing again replaces its key on the display.
+    static func deviceID(_ defaults: UserDefaults) -> String {
+        if let id = defaults.string(forKey: "displayDeviceID") { return id }
+        let id = UUID().uuidString.lowercased()
+        defaults.set(id, forKey: "displayDeviceID")
+        return id
     }
 
     static let iconSize = 48
@@ -376,7 +391,8 @@ private extension Data {
         }
         guard pairing == attempt else { return "配对已取消" }
         guard rx != nil else { return "没有找到屏幕。请确认屏幕通电、在电脑旁边，并且正显示配对码" }
-        guard let answer = await request(["cmd": "pair", "code": code]) else { return "屏幕没有响应，请重试" }
+        guard let answer = await request(["cmd": "pair", "code": code, "name": DisplayLink.computerName,
+                                           "device": DisplayLink.deviceID(defaults)]) else { return "屏幕没有响应，请重试" }
         guard pairing == attempt else { return "配对已取消" }
         if answer["pair"] as? String == "ok", let key = answer["key"] as? String, let data = Data(hex: key), data.count == 32 {
             recentSeqs.removeAll()
@@ -387,6 +403,7 @@ private extension Data {
             board.refreshDailyUsage()
             return nil
         }
+        if answer["reason"] as? String == "full" { return "屏幕已经配对了 4 台电脑。请先在屏幕的设置页删掉一台，再重试" }
         if answer["reason"] as? String == "not_pairing" { return "屏幕不在配对模式。请在屏幕的设置页点「配对」，出现配对码后重试" }
         return "配对码不正确，请核对屏幕上的数字"
     }

@@ -91,6 +91,30 @@ class DisplaySyncTests(unittest.TestCase):
             asyncio.run(sync.send_icons(link, ["vscode", "codex"]))
         self.assertEqual(link.request.await_count, 1)
 
+    def test_failed_icons_are_sent_again_when_asked(self):
+        sync = display_sync.DisplaySync.__new__(display_sync.DisplaySync)
+        sync.key, sync.recent_seqs, sync.used_opens = "ab" * 32, [], set()
+        link = Mock(icons_sent=set(), request=AsyncMock(return_value=None))
+        with patch.object(display_sync, "icon_pixels", return_value=bytes(9216)):
+            asyncio.run(sync.send_icons(link, ["vscode"]))
+            link.request = AsyncMock(return_value={"ok": 1})
+            asyncio.run(sync.send_icons(link, ["vscode"]))
+        self.assertEqual(link.request.await_count, 3)
+        self.assertEqual(link.icons_sent, {"vscode"})
+
+    def test_pairing_names_this_computer(self):
+        sync = display_sync.DisplaySync.__new__(display_sync.DisplaySync)
+        finished = Mock()
+        sync.pair_request = ("123456", None)
+        sync.finish_pairing = finished
+        link = Mock(request=AsyncMock(return_value={"pair": "fail", "reason": "full"}))
+        asyncio.run(sync.do_pair(link))
+        message = link.request.await_args.args[0]
+        self.assertEqual(message["device"], display_sync.device_id())
+        self.assertEqual(len(message["device"]), 32)
+        self.assertTrue(message["name"])
+        self.assertIn("4 台电脑", finished.call_args.args[0])
+
     def test_snapshot_lists_shortcut_tools(self):
         result = display_sync.snapshot({}, {}, [], ["Codex", "VS Code", "Claude Code"],
                                        {"VS Code": (2, "Code.exe"), "Claude Code": (1, "claude.exe")})
