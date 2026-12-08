@@ -19,8 +19,8 @@ import SystemConfiguration
 /// replaces this computer's key instead of taking another place.
 ///   {"cmd":"snap","seq":N,"body":"<snapshot>","sig":"<hex>"} -> {"ok":N} | {"ok":N,"need":["vscode"]} | {"err":"auth"}
 /// sig = HMAC-SHA256(key, "\(seq)\n\(body)"), seq is a millisecond timestamp and must increase.
-/// Over Bluetooth, answers also carry "host":"qitai-xxxxxx" while the display is on Wi-Fi. We then connect to
-/// <host>.local:7788 over TCP, send the same lines there and let go of Bluetooth for other computers;
+/// Over Bluetooth, answers also carry "host":"qitai-xxxxxx" and "ip":"a.b.c.d" while the display is on Wi-Fi.
+/// We then connect to ip:7788 over TCP (or <host>.local:7788 when the IP does not answer), send the same lines there and let go of Bluetooth for other computers;
 /// if the network fails we go back to Bluetooth and try the network again a minute later.
 /// "need" lists tool icons the display does not have yet. Each is sent as a few messages to its 栖台 app:
 ///   {"cmd":"msg","app":"qitai","seq":N,"body":"<part>","sig":"<hex>"}, sig = HMAC-SHA256(key, "\(seq)\nqitai\n\(body)")
@@ -257,6 +257,7 @@ private extension Data {
     private var lanRetry = Date.distantPast
     private var requestOnLan = false
     private var displayHost: String? { defaults.string(forKey: "displayHost") }
+    private var displayIP: String? { defaults.string(forKey: "displayIP") }
 
     init(board: Board, defaults: UserDefaults = .standard) {
         self.board = board
@@ -438,8 +439,10 @@ private extension Data {
             if answer?["err"] as? String == "auth" { status = .rejected }
             else if answer?["ok"] != nil { lastSync = Date() }
             if let host = answer?["host"] as? String, DisplayLan.validHost(host) {
-                if host != displayHost {
+                let ip = (answer?["ip"] as? String).flatMap { DisplayLan.validIP($0) ? $0 : nil }
+                if host != displayHost || ip != displayIP {
                     defaults.set(host, forKey: "displayHost")
+                    defaults.set(ip, forKey: "displayIP")
                     lanRetry = .distantPast
                 }
                 tryLan()
@@ -568,7 +571,7 @@ private extension Data {
         guard enabled, paired, pairing == nil, !lan.ready, !lan.connecting,
               let host = displayHost, Date() >= lanRetry else { return }
         lanRetry = Date().addingTimeInterval(60)
-        lan.connect(host: host)
+        lan.connect(ip: displayIP, host: host)
     }
 
     private func lanEvent(_ event: DisplayLan.Event) {

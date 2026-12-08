@@ -1,8 +1,8 @@
 import Foundation
 import Network
 
-/// One TCP connection to the display over the local network, to the host name the display
-/// reports over Bluetooth (qitai-xxxxxx, resolved through mDNS). Same JSON lines as Bluetooth.
+/// One TCP connection to the display over the local network, to the IP the display reports over
+/// Bluetooth, or failing that its host name (qitai-xxxxxx, resolved through mDNS). Same JSON lines as Bluetooth.
 @MainActor
 final class DisplayLan {
     enum Event { case ready, closed, line(Data) }
@@ -11,6 +11,7 @@ final class DisplayLan {
     private(set) var ready = false
     var connecting: Bool { connection != nil && !ready }
     private var connection: NWConnection?
+    private var fallback: [NWEndpoint.Host] = []  // addresses still to try before giving up
     private var inbox = Data()
     private let onEvent: (Event) -> Void
 
@@ -23,23 +24,45 @@ final class DisplayLan {
         !host.isEmpty && host.count <= 32 && host.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
     }
 
-    func connect(host: String) {
+    /// The address the display sends: four dotted numbers.
+    static func validIP(_ ip: String) -> Bool { IPv4Address(ip) != nil }
+
+    /// Tries the display's IP first, then its name: on busy networks mDNS answers are not reliable.
+    func connect(ip: String?, host: String) {
         guard connection == nil, Self.validHost(host) else { return }
-        let connection = NWConnection(host: NWEndpoint.Host(host + ".local"), port: Self.port, using: .tcp)
+        var targets: [NWEndpoint.Host] = []
+        if let ip, let address = IPv4Address(ip) { targets.append(.ipv4(address)) }
+        targets.append(NWEndpoint.Host(host + ".local"))
+        fallback = Array(targets.dropFirst())
+        start(targets[0])
+    }
+
+    private func start(_ target: NWEndpoint.Host) {
+        let connection = NWConnection(host: target, port: Self.port, using: .tcp)
         self.connection = connection
         connection.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated { self?.update(connection, state) }
         }
         // The path to the display went away (this Mac left the network): do not wait for a timeout.
         connection.viabilityUpdateHandler = { [weak self] viable in
-            MainActor.assumeIsolated { if !viable, self?.connection === connection { self?.close() } }
+            MainActor.assumeIsolated { if !viable, self?.connection === connection { self?.fail() } }
         }
         connection.start(queue: .main)
         // Give up quickly: Bluetooth stays the way to the display until the network works.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, self.connection === connection, !self.ready else { return }
-            self.close()
+            self.fail()
         }
+    }
+
+    /// The current attempt did not work: try the next address, or give up.
+    private func fail() {
+        guard !ready, !fallback.isEmpty, let connection else { return close() }
+        connection.stateUpdateHandler = nil
+        connection.viabilityUpdateHandler = nil
+        connection.cancel()
+        self.connection = nil
+        start(fallback.removeFirst())
     }
 
     func send(_ data: Data) {
@@ -56,6 +79,7 @@ final class DisplayLan {
         connection.viabilityUpdateHandler = nil
         connection.cancel()
         self.connection = nil
+        fallback.removeAll()
         ready = false
         inbox.removeAll()
         onEvent(.closed)
@@ -69,7 +93,7 @@ final class DisplayLan {
             receive(connection)
             onEvent(.ready)
         case .failed, .cancelled, .waiting:
-            close()
+            fail()
         default:
             break
         }
