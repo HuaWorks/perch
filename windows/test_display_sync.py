@@ -115,6 +115,63 @@ class DisplaySyncTests(unittest.TestCase):
         self.assertTrue(message["name"])
         self.assertIn("4 台电脑", finished.call_args.args[0])
 
+    def test_lan_link_answers_requests_and_passes_on_taps(self):
+        async def scenario():
+            async def board(reader, writer):
+                await reader.readline()
+                writer.write(b'{"open":"Codex","nonce":1,"n":1,"sig":"00"}\n{"ok":7}\n')
+                await writer.drain()
+                await reader.readline()  # never answered: the request times out
+                await reader.readline()  # returns once the link is closed
+                writer.close()
+            server = await asyncio.start_server(board, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            taps, closed = [], []
+            link = display_sync.LanLink(reader, writer, taps.append, lambda: closed.append(True))
+            first = await link.request({"cmd": "snap"})
+            second = await link.request({"cmd": "snap"}, timeout=0.2)
+            link.close()
+            server.close()
+            await asyncio.sleep(0.05)
+            return first, second, taps
+        first, second, taps = asyncio.run(scenario())
+        self.assertEqual(first, {"ok": 7})
+        self.assertIsNone(second)
+        self.assertEqual(taps[0]["open"], "Codex")
+
+    def test_host_from_the_display_enables_the_network(self):
+        sync = display_sync.DisplaySync.__new__(display_sync.DisplaySync)
+        sync.key, sync.recent_seqs, sync.used_opens = "ab" * 32, [], set()
+        sync.latest, sync.status, sync.on_change = {"v": 1}, "connected", Mock()
+        sync.host, sync.ip, sync.lan_retry = None, None, 1e12
+        answer = {"ok": 1, "host": "qitai-8c02f4", "ip": "192.168.0.115"}
+        link = Mock(icons_sent=set(), request=AsyncMock(return_value=answer))
+        self.assertTrue(asyncio.run(sync.send(link)))
+        self.assertEqual((sync.host, sync.ip), ("qitai-8c02f4", "192.168.0.115"))
+        self.assertEqual(sync.lan_retry, 0.0)
+        link.request = AsyncMock(return_value={"ok": 2, "host": "bad host;", "ip": "192.168.0.9"})
+        asyncio.run(sync.send(link))
+        self.assertEqual((sync.host, sync.ip), ("qitai-8c02f4", "192.168.0.115"))
+        sync.lan_retry = 1e12
+        link.request = AsyncMock(return_value={"ok": 3, "host": "qitai-8c02f4", "ip": "999.1.1.1"})
+        asyncio.run(sync.send(link))
+        self.assertEqual((sync.host, sync.ip), ("qitai-8c02f4", None))  # a bad IP is dropped, the name stays
+        self.assertEqual(sync.lan_retry, 0.0)
+
+    def test_network_is_tried_at_most_once_a_minute(self):
+        sync = display_sync.DisplaySync.__new__(display_sync.DisplaySync)
+        sync.key, sync.enabled, sync.pair_request, sync.host, sync.lan_retry = "ab" * 32, True, None, None, 0.0
+        sync.ip = None
+        self.assertIsNone(asyncio.run(sync.open_lan()))  # no host yet
+        sync.host, sync.ip = "qitai-none", "192.0.2.1"
+        with patch.object(display_sync.asyncio, "open_connection", AsyncMock(side_effect=OSError)) as connect:
+            self.assertIsNone(asyncio.run(sync.open_lan()))
+            self.assertIsNone(asyncio.run(sync.open_lan()))
+        # the IP first, then the name, and nothing more within the minute
+        self.assertEqual([call.args for call in connect.await_args_list],
+                         [("192.0.2.1", display_sync.LAN_PORT), ("qitai-none.local", display_sync.LAN_PORT)])
+
     def test_snapshot_lists_shortcut_tools(self):
         result = display_sync.snapshot({}, {}, [], ["Codex", "VS Code", "Claude Code"],
                                        {"VS Code": (2, "Code.exe"), "Claude Code": (1, "claude.exe")})
@@ -169,7 +226,7 @@ class DisplaySyncTests(unittest.TestCase):
         self.flush(sync)
         opened.assert_called_once_with("Codex")
         for _ in range(4):
-            self.assertIn("已连接", sync.status_text())
+            self.assertIn("已通过蓝牙连接", sync.status_text())
         read.assert_called_once_with()
         sync.set_enabled(False)
         self.assertTrue(stopped.wait(2))

@@ -14,12 +14,18 @@ sig = HMAC-SHA256(key, f"{seq}\\n{body}"), seq is a millisecond timestamp and mu
 Tapping a tool on the display sends an unsolicited TX line:
     {"open":"Codex","nonce":N,"n":K,"sig":"<hex>"}, sig = HMAC-SHA256(key, f"open\\n{N}\\n{K}\\nCodex")
 where N is one of our recent snap seqs and K a counter, so a recorded tap cannot be replayed.
-Bluetooth runs on its own thread and asyncio loop so the wx UI never waits on it.
+Over Bluetooth, answers also carry "host":"qitai-xxxxxx" and "ip":"a.b.c.d" while the display is on Wi-Fi.
+We then connect to ip:7788 over TCP, or <host>.local:7788 when the IP does not answer (mDNS is not reliable
+on busy networks; Windows resolves .local names itself), send the same lines there and let go of
+Bluetooth for other computers; if the network goes quiet we go back to Bluetooth and try it again a minute later.
+Pairing always goes over Bluetooth.
+Bluetooth and the network run on their own thread and asyncio loop so the wx UI never waits on them.
 """
 import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import platform
 import uuid
@@ -34,6 +40,9 @@ RX = "6e1f0002-5a8c-4d3a-9b1e-3c7a2f9d4b10"
 TX = "6e1f0003-5a8c-4d3a-9b1e-3c7a2f9d4b10"
 KEY_TARGET = "Agent Daily Tools/Display pairing key"
 HEARTBEAT = 60  # seconds; the display shows Offline after 150 s without data
+LAN_PORT = 7788
+LAN_RETRY = 60  # seconds between attempts to reach the display over the network
+LAN_TIMEOUT = 4  # seconds; the display answers over the network well within this, silence means it is gone
 MIN_INTERVAL = 5  # seconds between sends when the data keeps changing (the panel re-renders often)
 
 LABELS = (("5 小时", "5h"), ("每周", "Week"), ("每天", "Day"), ("每月", "Month"), ("主额度", "Main"), ("次额度", "2nd"))
@@ -170,6 +179,11 @@ class DisplaySync:
         self.last_sync = None
         self.latest = None
         self.pair_request = None  # (code, callback)
+        self.host = None  # the display's name on the local network, learned over Bluetooth
+        self.ip = None  # and its address there
+        self.lan_retry = 0.0
+        self.pending_lan = None  # a network link opened during a Bluetooth session, used by the next session
+        self.via = None  # "lan" or "ble" while connected
         self.loop = asyncio.new_event_loop()
         self.wake = None
         self.closing = False
@@ -243,7 +257,8 @@ class DisplaySync:
             if self.key is None:
                 return "已连接，尚未配对"
             last_sync = self.last_sync
-            return "已连接" + (f" · {last_sync:%H:%M} 已同步" if last_sync else "")
+            via = "已通过 Wi-Fi 连接" if self.via == "lan" else "已通过蓝牙连接"
+            return via + (f" · {last_sync:%H:%M} 已同步" if last_sync else "")
         return {"key-unavailable": "配对密钥暂不可读，请检查 Windows 凭据管理器后点「恢复同步」",
                 "unpaired": "尚未配对屏幕", "denied": "蓝牙访问受限，请在 Windows 允许访问后点「恢复同步」",
                 "off": "未开启", "bluetooth-off": "找不到可用的蓝牙，请确认蓝牙已打开",
@@ -305,6 +320,14 @@ class DisplaySync:
                 self.set_status("unpaired")
 
     async def session(self):
+        lan, self.pending_lan = self.pending_lan or await self.open_lan(), None
+        if lan:
+            try:
+                await self.serve(lan, "lan")
+            finally:
+                lan.close()
+            return
+
         from bleak import BleakClient, BleakScanner
 
         if self.status != "rejected":
@@ -324,30 +347,60 @@ class DisplaySync:
         async with BleakClient(device, disconnected_callback=disconnected) as client:
             link = Link(client, self.handle_open)
             await client.start_notify(TX, link.on_notify)
-            if self.status != "rejected":
-                self.set_status("connected")
-            sent = 0.0
-            while not gone.is_set() and not self.closing and (self.enabled or self.pair_request):
-                self.wake.clear()
-                if self.pair_request:
-                    await self.do_pair(link)
-                if not self.pair_request and (not self.enabled or not self.key):
-                    return
-                wait = HEARTBEAT
-                if self.enabled and self.latest and self.key:
-                    # Changed data goes out at most every MIN_INTERVAL; unchanged data as a heartbeat.
-                    due = sent + (MIN_INTERVAL if self.latest is not link.sent else HEARTBEAT)
-                    if time.time() >= due:
-                        await self.send(link)
-                        if self.status == "rejected":
-                            return
-                        sent = time.time()
-                    else:
-                        wait = due - time.time()
-                try:
-                    await asyncio.wait_for(self.wake.wait(), wait)
-                except asyncio.TimeoutError:
-                    pass
+            await self.serve(link, "ble", gone)
+
+    async def open_lan(self):
+        """A link to the display over the network, or None (no host yet, too soon to retry, or unreachable)."""
+        if not (self.host and self.enabled and self.key) or self.pair_request or time.time() < self.lan_retry:
+            return None
+        self.lan_retry = time.time() + LAN_RETRY
+        for target in ([self.ip] if self.ip else []) + [f"{self.host}.local"]:
+            try:
+                reader, writer = await asyncio.wait_for(asyncio.open_connection(target, LAN_PORT), 3)
+            except (OSError, asyncio.TimeoutError):
+                continue
+            return LanLink(reader, writer, self.handle_open, self.wake.set)
+        return None
+
+    async def serve(self, link, via, gone=None):
+        """Sends snapshots over one link until it drops, sync is turned off or another link takes over."""
+        lan = via == "lan"
+        changed = via != self.via
+        self.via = via
+        if self.status != "rejected":
+            self.set_status("connected")
+        if changed:
+            self.on_change()  # "via Bluetooth" / "via Wi-Fi" in the status text
+        sent = 0.0
+        while not (gone and gone.is_set()) and not link.closed and not self.closing and (self.enabled or self.pair_request):
+            self.wake.clear()
+            if self.pair_request:
+                if lan:
+                    return  # pairing goes over Bluetooth: the next session uses it
+                await self.do_pair(link)
+            if not self.pair_request and (not self.enabled or not self.key):
+                return
+            if not lan:
+                self.pending_lan = await self.open_lan()
+                if self.pending_lan:
+                    return  # the network works: let go of Bluetooth
+            wait = min(HEARTBEAT, LAN_RETRY)
+            if self.enabled and self.latest and self.key:
+                # Changed data goes out at most every MIN_INTERVAL; unchanged data as a heartbeat.
+                due = sent + (MIN_INTERVAL if self.latest is not link.sent else HEARTBEAT)
+                if time.time() >= due:
+                    ok = await self.send(link)
+                    if self.status == "rejected":
+                        return
+                    if lan and not ok:
+                        return  # the network went quiet: back to Bluetooth
+                    sent = time.time()
+                else:
+                    wait = min(wait, due - time.time())
+            try:
+                await asyncio.wait_for(self.wake.wait(), wait)
+            except asyncio.TimeoutError:
+                pass
 
     async def do_pair(self, link):
         code, _ = self.pair_request
@@ -392,6 +445,11 @@ class DisplaySync:
         if answer and answer.get("err") == "auth":
             self.set_status("rejected")
         elif answer and "ok" in answer:
+            host, ip = answer.get("host"), answer.get("ip")
+            ip = ip if isinstance(ip, str) and valid_ip(ip) else None
+            if isinstance(host, str) and valid_host(host) and (host, ip) != (self.host, self.ip):
+                self.host, self.ip = host, ip
+                self.lan_retry = 0.0
             self.last_sync = datetime.now()
             self.status = "connected"
             self.on_change()
@@ -442,6 +500,69 @@ class DisplaySync:
         self.on_open(name)
 
 
+def valid_host(host):
+    """Host names are what the display sends: letters, digits and dashes."""
+    return 0 < len(host) <= 32 and all(ch.isascii() and (ch.isalnum() or ch == "-") for ch in host)
+
+
+def valid_ip(ip):
+    """The address the display sends: four dotted numbers."""
+    try:
+        return isinstance(ipaddress.ip_address(ip), ipaddress.IPv4Address)
+    except ValueError:
+        return False
+
+
+class LanLink:
+    """The same line-based request/response as Link, over a TCP connection on the local network."""
+
+    def __init__(self, reader, writer, on_open=lambda _request: None, on_closed=lambda: None):
+        self.reader, self.writer = reader, writer
+        self.on_open, self.on_closed = on_open, on_closed
+        self.replies = asyncio.Queue()
+        self.sent = None
+        self.icons_sent = set()
+        self.closed = False
+        self.reading = asyncio.get_running_loop().create_task(self.read())
+
+    async def read(self):
+        try:
+            while True:
+                line = await self.reader.readline()
+                if not line.endswith(b"\n"):
+                    break  # closed by the display
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(message, dict) and "open" in message:
+                    self.on_open(message)
+                else:
+                    self.replies.put_nowait(message)
+        except (OSError, ValueError, asyncio.LimitOverrunError):
+            pass
+        finally:
+            self.closed = True
+            self.on_closed()
+
+    async def request(self, message, timeout=LAN_TIMEOUT):
+        if self.closed:
+            return None
+        while not self.replies.empty():
+            self.replies.get_nowait()
+        try:
+            self.writer.write((json.dumps(message, separators=(",", ":")) + "\n").encode())
+            await self.writer.drain()
+            return await asyncio.wait_for(self.replies.get(), timeout)
+        except (OSError, asyncio.TimeoutError):
+            return None
+
+    def close(self):
+        self.closed = True
+        self.reading.cancel()
+        self.writer.close()
+
+
 class Link:
     """Line-based request/response over the RX and TX characteristics."""
 
@@ -452,6 +573,7 @@ class Link:
         self.replies = asyncio.Queue()
         self.sent = None
         self.icons_sent = set()
+        self.closed = False  # Bluetooth reports a drop through the client's disconnected callback
 
     def on_notify(self, _sender, data):
         self.pending += bytes(data)
