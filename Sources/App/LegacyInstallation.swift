@@ -3,7 +3,7 @@ import Darwin
 
 enum LegacyInstallation {
     /// Sparkle replaces the bundle at its existing path. Migrate at GUI startup,
-    /// before starting the updater, Bluetooth, or any of the panel's services.
+    /// before starting the updater, display sync, or any of the panel's services.
     @MainActor static func relaunchIfNeeded(
         bundleURL: URL = Bundle.main.bundleURL,
         applications: [URL] = FileManager.default.urls(for: .applicationDirectory, in: [.userDomainMask, .localDomainMask])

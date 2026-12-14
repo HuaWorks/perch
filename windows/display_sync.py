@@ -1,9 +1,13 @@
-"""Mirror quotas, today's tokens and the shortcut tools to the ESP32 desk display over Bluetooth LE.
+"""Mirror quotas, today's tokens and the shortcut tools to the ESP32 desk display over the local network.
 
-Same protocol as Sources/Features/Display/DisplaySync.swift. Messages are single-line JSON
-written to RX (split by MTU) and answered on TX notifications:
-    {"cmd":"pair","code":"123456","name":"<computer>","device":"<id>"} -> {"pair":"ok","key":"<hex>"}
-        | {"pair":"fail","reason":"code"|"not_pairing"|"full"}
+Same protocol as Sources/Features/Display/DisplaySync.swift. Messages are single-line JSON over a TCP
+connection to the display's port 7788 (the display must be on the same Wi-Fi; no Bluetooth is used).
+Pairing exchanges X25519 keys and proves the 6-digit code on both sides, so neither the code nor the key
+ever goes over the network:
+    {"cmd":"pair","pub":"<our public key>","name":"<computer>","device":"<id>"} -> {"pair":"pub","pub":"<display's>"}
+    K = HMAC-SHA256(SHA256("qitai-pair\n<code>"), X25519 secret || our public key || display's public key)
+    {"cmd":"pair2","proof":HMAC(K,"computer")} -> {"pair":"ok","proof":HMAC(K,"display")}; the key is HMAC(K,"key")
+    failures: {"pair":"fail","reason":"code"|"not_pairing"|"full"|"bad"}
 The display keeps a key for each of up to 4 computers; pairing again with the same device id
 replaces this computer's key instead of taking another place.
     {"cmd":"snap","seq":N,"body":"<snapshot>","sig":"<hex>"} -> {"ok":N} | {"ok":N,"need":["vscode"]} | {"err":"auth"}
@@ -14,12 +18,13 @@ sig = HMAC-SHA256(key, f"{seq}\\n{body}"), seq is a millisecond timestamp and mu
 Tapping a tool on the display sends an unsolicited TX line:
     {"open":"Codex","nonce":N,"n":K,"sig":"<hex>"}, sig = HMAC-SHA256(key, f"open\\n{N}\\n{K}\\nCodex")
 where N is one of our recent snap seqs and K a counter, so a recorded tap cannot be replayed.
-Over Bluetooth, answers also carry "host":"qitai-xxxxxx" and "ip":"a.b.c.d" while the display is on Wi-Fi.
-We then connect to ip:7788 over TCP, or <host>.local:7788 when the IP does not answer (mDNS is not reliable
-on busy networks; Windows resolves .local names itself), send the same lines there and let go of
-Bluetooth for other computers; if the network goes quiet we go back to Bluetooth and try it again a minute later.
-Pairing always goes over Bluetooth.
-Bluetooth and the network run on their own thread and asyncio loop so the wx UI never waits on them.
+The display does not announce itself. We broadcast a signed question on UDP port 7788 and it answers
+only computers it knows, and only accepts TCP connections from an address that just asked correctly:
+    {"q":"find","t":<unix seconds>,"nonce":"<hex>","sig":HMAC(key,"find\n<t>\n<nonce>")}
+        -> {"a":"here","t":<t>,"nonce":"<nonce>","sig":HMAC(key,"here\n<t>\n<nonce>")}
+    {"q":"pair"} -> {"a":"pairing"} while it shows a pairing code
+While sync is on and the display is not connected we ask again every 10 s. Sync is off until turned on.
+The network runs on its own thread and asyncio loop so the wx UI never waits on it.
 """
 import asyncio
 import base64
@@ -27,6 +32,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import platform
 import uuid
 import re
@@ -35,14 +41,12 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-SERVICE = "6e1f0001-5a8c-4d3a-9b1e-3c7a2f9d4b10"
-RX = "6e1f0002-5a8c-4d3a-9b1e-3c7a2f9d4b10"
-TX = "6e1f0003-5a8c-4d3a-9b1e-3c7a2f9d4b10"
 KEY_TARGET = "Agent Daily Tools/Display pairing key"
 HEARTBEAT = 60  # seconds; the display shows Offline after 150 s without data
 LAN_PORT = 7788
-LAN_RETRY = 60  # seconds between attempts to reach the display over the network
-LAN_TIMEOUT = 4  # seconds; the display answers over the network well within this, silence means it is gone
+SEARCH_INTERVAL = 10  # seconds between questions to the network while the display is not connected
+FIND_TIMEOUT = 1.5  # seconds to wait for the display to answer a broadcast question
+LAN_TIMEOUT = 4  # seconds; the display answers well within this, silence means it is gone
 MIN_INTERVAL = 5  # seconds between sends when the data keeps changing (the panel re-renders often)
 
 LABELS = (("5 小时", "5h"), ("每周", "Week"), ("每天", "Day"), ("每月", "Month"), ("主额度", "Main"), ("次额度", "2nd"))
@@ -114,6 +118,106 @@ def sign(key_hex, seq, body):
     return hmac.new(bytes.fromhex(key_hex), f"{seq}\n{body}".encode(), hashlib.sha256).hexdigest()
 
 
+# X25519 (RFC 7748), small enough to carry here instead of a crypto package.
+_P = 2 ** 255 - 19
+_A24 = 121665
+
+
+def x25519(scalar, u_bytes=(9).to_bytes(32, "little")):
+    """scalar * u on Curve25519; with the default u, our public key."""
+    k = bytearray(scalar)
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    k = int.from_bytes(k, "little")
+    u = int.from_bytes(u_bytes, "little") & ((1 << 255) - 1)
+    x2, z2, x3, z3, swap = 1, 0, u, 1, 0
+    for t in reversed(range(255)):
+        bit = (k >> t) & 1
+        swap ^= bit
+        if swap:
+            x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = bit
+        a, b = (x2 + z2) % _P, (x2 - z2) % _P
+        aa, bb = a * a % _P, b * b % _P
+        e = (aa - bb) % _P
+        c, d = (x3 + z3) % _P, (x3 - z3) % _P
+        da, cb = d * a % _P, c * b % _P
+        x3 = (da + cb) ** 2 % _P
+        z3 = u * (da - cb) ** 2 % _P
+        x2 = aa * bb % _P
+        z2 = e * (aa + _A24 * e) % _P
+    if swap:
+        x2, z2 = x3, z3
+    return (x2 * pow(z2, _P - 2, _P) % _P).to_bytes(32, "little")
+
+
+def pairing_secret(code, shared, our_pub, their_pub):
+    """K: the same on both sides only when both used the same code."""
+    code_key = hashlib.sha256(f"qitai-pair\n{code}".encode()).digest()
+    return hmac.new(code_key, shared + our_pub + their_pub, hashlib.sha256).digest()
+
+
+def label_mac(key, label):
+    return hmac.new(key, label.encode(), hashlib.sha256).hexdigest()
+
+
+def find_question(key_hex):
+    """A broadcast question only the display that knows key_hex answers; with its expected answer's signature."""
+    t, nonce = int(time.time()), os.urandom(16).hex()
+    key = bytes.fromhex(key_hex)
+    question = {"q": "find", "t": t, "nonce": nonce,
+                "sig": hmac.new(key, f"find\n{t}\n{nonce}".encode(), hashlib.sha256).hexdigest()}
+    return question, hmac.new(key, f"here\n{t}\n{nonce}".encode(), hashlib.sha256).hexdigest()
+
+
+async def find_display(key_hex=None, known_ip=None, timeout=FIND_TIMEOUT):
+    """The display's IP on the local network, or None. key_hex None asks for a display showing a pairing code."""
+    if key_hex:
+        question, expected = find_question(key_hex)
+    else:
+        question, expected = {"q": "pair"}, None
+    loop = asyncio.get_running_loop()
+    found = loop.create_future()
+
+    class Answers(asyncio.DatagramProtocol):
+        def datagram_received(self, data, addr):
+            try:
+                answer = json.loads(data)
+            except ValueError:
+                return
+            if not isinstance(answer, dict) or found.done():
+                return
+            if expected is None:
+                ok = answer.get("a") == "pairing"
+            else:
+                ok = (answer.get("a") == "here" and answer.get("nonce") == question["nonce"]
+                      and hmac.compare_digest(str(answer.get("sig", "")), expected))
+            if ok:
+                found.set_result(addr[0])
+
+    try:
+        transport, _ = await loop.create_datagram_endpoint(Answers, local_addr=("0.0.0.0", 0), allow_broadcast=True)
+    except OSError:
+        return None
+    data = json.dumps(question, separators=(",", ":")).encode()
+    targets = ([known_ip] if known_ip else []) + ["255.255.255.255"]
+    try:
+        for _ in range(3):  # a broadcast can get lost on Wi-Fi: ask a few times
+            for target in targets:
+                try:
+                    transport.sendto(data, (target, LAN_PORT))
+                except OSError:
+                    pass
+            try:
+                return await asyncio.wait_for(asyncio.shield(found), timeout / 3)
+            except asyncio.TimeoutError:
+                continue
+        return None
+    finally:
+        transport.close()
+
+
 def computer_name():
     """Shown in the display's list of paired computers."""
     return platform.node() or "Windows"
@@ -161,11 +265,11 @@ def open_is_signed(key_hex, nonce, counter, name, sig):
 
 
 class DisplaySync:
-    """Keeps one Bluetooth connection to the display while enabled or pairing.
+    """Keeps one network connection to the display while enabled or pairing.
 
-    on_change() is called from the Bluetooth thread whenever status_text() may have changed;
+    on_change() is called from the network thread whenever status_text() may have changed;
     wrap it with wx.CallAfter. load_key/save_key read and write the pairing key (hex string).
-    on_open(name) is called from the Bluetooth thread when the display asks to open a tool.
+    on_open(name) is called from the network thread when the display asks to open a tool.
     """
 
     def __init__(self, on_change, load_key, save_key, on_open=lambda _name: None):
@@ -178,12 +282,8 @@ class DisplaySync:
         self.status = "off"
         self.last_sync = None
         self.latest = None
-        self.pair_request = None  # (code, callback)
-        self.host = None  # the display's name on the local network, learned over Bluetooth
-        self.ip = None  # and its address there
-        self.lan_retry = 0.0
-        self.pending_lan = None  # a network link opened during a Bluetooth session, used by the next session
-        self.via = None  # "lan" or "ble" while connected
+        self.pair_request = None  # (code, ip or None, callback)
+        self.ip = None  # the display's address on the local network, once found
         self.loop = asyncio.new_event_loop()
         self.wake = None
         self.closing = False
@@ -197,7 +297,7 @@ class DisplaySync:
         finally:
             self.loop.close()
 
-    # Configuration and Bluetooth callbacks share one loop. In particular, a late
+    # Configuration and network callbacks share one loop. In particular, a late
     # pairing reply cannot overwrite a subsequent request to turn off sync.
     def set_enabled(self, enabled, on_unpaired=None):
         self.loop.call_soon_threadsafe(self.configure, enabled, on_unpaired)
@@ -236,19 +336,20 @@ class DisplaySync:
         self.latest = data
         self.notify()
 
-    def pair(self, code, callback):
-        """callback(None) on success, otherwise callback(message); called on the Bluetooth thread."""
-        code = "".join(ch for ch in code if ch.isdigit())
-        if len(code) != 6:
+    def pair(self, text, callback):
+        """text is the 6-digit code, optionally followed by the IP the display shows.
+        callback(None) on success, otherwise callback(message); called on the network thread."""
+        code, ip = parse_pair_input(text)
+        if not code:
             callback("请输入屏幕上的 6 位数字配对码")
             return
-        self.loop.call_soon_threadsafe(self.begin_pairing, code, callback)
+        self.loop.call_soon_threadsafe(self.begin_pairing, code, ip, callback)
 
-    def begin_pairing(self, code, callback):
+    def begin_pairing(self, code, ip, callback):
         if self.pair_request:
             callback("已有配对正在进行")
             return
-        self.pair_request = (code, callback)
+        self.pair_request = (code, ip, callback)
         self.notify()
 
     def status_text(self):
@@ -257,12 +358,11 @@ class DisplaySync:
             if self.key is None:
                 return "已连接，尚未配对"
             last_sync = self.last_sync
-            via = "已通过 Wi-Fi 连接" if self.via == "lan" else "已通过蓝牙连接"
-            return via + (f" · {last_sync:%H:%M} 已同步" if last_sync else "")
+            return "已通过 Wi-Fi 连接" + (f" · {last_sync:%H:%M} 已同步" if last_sync else "")
         return {"key-unavailable": "配对密钥暂不可读，请检查 Windows 凭据管理器后点「恢复同步」",
-                "unpaired": "尚未配对屏幕", "denied": "蓝牙访问受限，请在 Windows 允许访问后点「恢复同步」",
-                "off": "未开启", "bluetooth-off": "找不到可用的蓝牙，请确认蓝牙已打开",
-                "searching": "正在寻找屏幕…", "rejected": "配对已失效，请重新配对屏幕"}[status]
+                "unpaired": "尚未配对屏幕", "off": "未开启",
+                "searching": "正在寻找屏幕…（屏幕和电脑要在同一个 Wi-Fi）",
+                "rejected": "配对已失效，请重新配对屏幕"}[status]
 
     def close(self):
         self.loop.call_soon_threadsafe(self.shutdown)
@@ -271,7 +371,7 @@ class DisplaySync:
         self.closing = True
         self.configure(False, None)
 
-    # ---- Bluetooth thread
+    # ---- Network thread
 
     def notify(self):
         if self.wake:
@@ -285,7 +385,7 @@ class DisplaySync:
     async def main(self):
         self.wake = asyncio.Event()
         while not self.closing:
-            if not (self.pair_request or (self.enabled and self.key and self.status not in ("denied", "rejected"))):
+            if not (self.pair_request or (self.enabled and self.key and self.status != "rejected")):
                 await self.wake.wait()
                 self.wake.clear()
                 continue
@@ -300,100 +400,80 @@ class DisplaySync:
     async def run_session(self):
         try:
             await self.session()
-        except Exception as error:
-            reason = getattr(getattr(error, "reason", None), "name", "")
-            denied = (reason.startswith("DENIED_") or isinstance(error, PermissionError)
-                      or getattr(error, "winerror", None) in (5, -2147024891))
+        except Exception:
             if self.pair_request:
-                self.finish_pairing("蓝牙访问受限，请在 Windows 中允许访问" if denied else
-                                    "没有找到屏幕。请确认屏幕通电、在电脑旁边，并且蓝牙已打开")
-            if denied:
-                self.set_status("denied")
-                return
-            unavailable = reason in ("POWERED_OFF", "NO_BLUETOOTH", "NO_BLE_CENTRAL_ROLE")
-            self.set_status("bluetooth-off" if unavailable else "searching")
+                self.finish_pairing("屏幕没有响应，请重试")
             await asyncio.sleep(5)
         finally:
             if not self.enabled and not self.pair_request:
                 self.set_status("off")
-            elif self.enabled and not self.key and self.status not in ("denied", "key-unavailable"):
+            elif self.enabled and not self.key and self.status != "key-unavailable":
                 self.set_status("unpaired")
 
     async def session(self):
-        lan, self.pending_lan = self.pending_lan or await self.open_lan(), None
-        if lan:
-            try:
-                await self.serve(lan, "lan")
-            finally:
-                lan.close()
-            return
-
-        from bleak import BleakClient, BleakScanner
-
-        if self.status != "rejected":
-            self.set_status("searching")
-        device = await BleakScanner.find_device_by_filter(
-            lambda _d, adv: SERVICE in [u.lower() for u in adv.service_uuids], timeout=10)
-        if not device:
-            if self.pair_request:
-                self.finish_pairing("没有找到屏幕。请确认屏幕通电、在电脑旁边，并且正显示配对码")
-            return
-        gone = asyncio.Event()
-
-        def disconnected(_client):
-            gone.set()
-            self.wake.set()
-
-        async with BleakClient(device, disconnected_callback=disconnected) as client:
-            link = Link(client, self.handle_open)
-            await client.start_notify(TX, link.on_notify)
-            await self.serve(link, "ble", gone)
+        if self.pair_request:
+            lan = await self.open_lan_for_pairing()
+            if not lan:
+                self.finish_pairing(NOT_FOUND)
+                return
+        else:
+            lan = await self.open_lan()
+            if not lan:
+                if self.status != "rejected":
+                    self.set_status("searching")
+                try:  # ask again in a while, or sooner when something changes (pairing, sync turned off)
+                    await asyncio.wait_for(self.wake.wait(), SEARCH_INTERVAL)
+                except asyncio.TimeoutError:
+                    pass
+                self.wake.clear()
+                return
+        try:
+            await self.serve(lan)
+        finally:
+            lan.close()
 
     async def open_lan(self):
-        """A link to the display over the network, or None (no host yet, too soon to retry, or unreachable)."""
-        if not (self.host and self.enabled and self.key) or self.pair_request or time.time() < self.lan_retry:
+        """A link to the paired display, or None (not paired, or not found on the network)."""
+        if not (self.enabled and self.key):
             return None
-        self.lan_retry = time.time() + LAN_RETRY
-        for target in ([self.ip] if self.ip else []) + [f"{self.host}.local"]:
-            try:
-                reader, writer = await asyncio.wait_for(asyncio.open_connection(target, LAN_PORT), 3)
-            except (OSError, asyncio.TimeoutError):
-                continue
-            return LanLink(reader, writer, self.handle_open, self.wake.set)
-        return None
+        ip = await find_display(self.key, self.ip)
+        if ip:
+            self.ip = ip
+        return await self.connect_lan(ip)
 
-    async def serve(self, link, via, gone=None):
-        """Sends snapshots over one link until it drops, sync is turned off or another link takes over."""
-        lan = via == "lan"
-        changed = via != self.via
-        self.via = via
+    async def open_lan_for_pairing(self):
+        """A link to a display that shows a pairing code, or None."""
+        _, ip, _ = self.pair_request
+        return await self.connect_lan(await find_display(None, ip) or ip)
+
+    async def connect_lan(self, ip):
+        if not ip:
+            return None
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(ip, LAN_PORT), 3)
+        except (OSError, asyncio.TimeoutError):
+            return None
+        return LanLink(reader, writer, self.handle_open, self.wake.set)
+
+    async def serve(self, link):
+        """Sends snapshots until the connection drops, sync is turned off or pairing ends without sync."""
         if self.status != "rejected":
             self.set_status("connected")
-        if changed:
-            self.on_change()  # "via Bluetooth" / "via Wi-Fi" in the status text
         sent = 0.0
-        while not (gone and gone.is_set()) and not link.closed and not self.closing and (self.enabled or self.pair_request):
+        while not link.closed and not self.closing and (self.enabled or self.pair_request):
             self.wake.clear()
             if self.pair_request:
-                if lan:
-                    return  # pairing goes over Bluetooth: the next session uses it
                 await self.do_pair(link)
             if not self.pair_request and (not self.enabled or not self.key):
                 return
-            if not lan:
-                self.pending_lan = await self.open_lan()
-                if self.pending_lan:
-                    return  # the network works: let go of Bluetooth
-            wait = min(HEARTBEAT, LAN_RETRY)
+            wait = HEARTBEAT
             if self.enabled and self.latest and self.key:
                 # Changed data goes out at most every MIN_INTERVAL; unchanged data as a heartbeat.
                 due = sent + (MIN_INTERVAL if self.latest is not link.sent else HEARTBEAT)
                 if time.time() >= due:
                     ok = await self.send(link)
-                    if self.status == "rejected":
-                        return
-                    if lan and not ok:
-                        return  # the network went quiet: back to Bluetooth
+                    if self.status == "rejected" or not ok:
+                        return  # the display is gone (or refused us): look for it again
                     sent = time.time()
                 else:
                     wait = min(wait, due - time.time())
@@ -403,22 +483,44 @@ class DisplaySync:
                 pass
 
     async def do_pair(self, link):
-        code, _ = self.pair_request
-        answer = await link.request({"cmd": "pair", "code": code, "name": computer_name(), "device": device_id()})
-        if answer and answer.get("pair") == "ok" and valid_key(answer.get("key")):
-            try:
-                self.save_key(answer["key"])
-            except OSError:
-                self.finish_pairing("无法把配对密钥保存到 Windows 凭据管理器")
+        code, _, _ = self.pair_request
+        secret = os.urandom(32)
+        our_pub = x25519(secret)
+        answer = await link.request({"cmd": "pair", "pub": our_pub.hex(), "name": computer_name(),
+                                     "device": device_id()})
+        if answer and answer.get("pair") == "pub" and valid_key(answer.get("pub")):
+            their_pub = bytes.fromhex(answer["pub"])
+            shared = x25519(secret, their_pub)
+            if shared == bytes(32):
+                self.finish_pairing("屏幕的应答不对，请重试")
                 return
-            self.key = answer["key"]
-            self.recent_seqs.clear()
-            self.used_opens.clear()
-            self.enabled = True
-            self.status = "connected"
-            link.sent = None
-            self.finish_pairing(None)
-        elif answer and answer.get("reason") == "full":
+            k = pairing_secret(code, shared, our_pub, their_pub)
+            answer = await link.request({"cmd": "pair2", "proof": label_mac(k, "computer")})
+            if answer and answer.get("pair") == "ok":
+                if not hmac.compare_digest(str(answer.get("proof", "")), label_mac(k, "display")):
+                    # The code was right for the display we talked to, but its answer is not: someone in between.
+                    self.finish_pairing("屏幕的应答不对，可能有别的设备在干扰，请重试")
+                    return
+                self.paired(link, label_mac(k, "key"))
+                return
+        self.pair_failed(answer)
+
+    def paired(self, link, key):
+        try:
+            self.save_key(key)
+        except OSError:
+            self.finish_pairing("无法把配对密钥保存到 Windows 凭据管理器")
+            return
+        self.key = key
+        self.recent_seqs.clear()
+        self.used_opens.clear()
+        self.enabled = True
+        self.status = "connected"
+        link.sent = None
+        self.finish_pairing(None)
+
+    def pair_failed(self, answer):
+        if answer and answer.get("reason") == "full":
             self.finish_pairing("屏幕已经配对了 4 台电脑。请先在屏幕的设置页删掉一台，再重试")
         elif answer and answer.get("reason") == "not_pairing":
             self.finish_pairing("屏幕不在配对模式。请在屏幕的设置页点「配对」，出现配对码后重试")
@@ -428,7 +530,7 @@ class DisplaySync:
             self.finish_pairing("屏幕没有响应，请重试")
 
     def finish_pairing(self, failure):
-        _, callback = self.pair_request
+        _, _, callback = self.pair_request
         self.pair_request = None
         callback(failure)
         self.on_change()
@@ -445,11 +547,6 @@ class DisplaySync:
         if answer and answer.get("err") == "auth":
             self.set_status("rejected")
         elif answer and "ok" in answer:
-            host, ip = answer.get("host"), answer.get("ip")
-            ip = ip if isinstance(ip, str) and valid_ip(ip) else None
-            if isinstance(host, str) and valid_host(host) and (host, ip) != (self.host, self.ip):
-                self.host, self.ip = host, ip
-                self.lan_retry = 0.0
             self.last_sync = datetime.now()
             self.status = "connected"
             self.on_change()
@@ -500,13 +597,19 @@ class DisplaySync:
         self.on_open(name)
 
 
-def valid_host(host):
-    """Host names are what the display sends: letters, digits and dashes."""
-    return 0 < len(host) <= 32 and all(ch.isascii() and (ch.isalnum() or ch == "-") for ch in host)
+NOT_FOUND = ("没有找到屏幕。请确认屏幕正显示配对码，并且和电脑在同一个 Wi-Fi。"
+             "还是找不到时，在配对码后面空一格，加上屏幕上显示的 IP")
+
+
+def parse_pair_input(text):
+    """(code, ip): the 6-digit code, and the display's IP if one was typed after it (else None)."""
+    words = re.split(r"[\s,，]+", text.strip())
+    ips = [word for word in words if valid_ip(word)]
+    digits = "".join(ch for word in words if word not in ips for ch in word if ch.isdigit())
+    return (digits if len(digits) == 6 else None), (ips[0] if ips else None)
 
 
 def valid_ip(ip):
-    """The address the display sends: four dotted numbers."""
     try:
         return isinstance(ipaddress.ip_address(ip), ipaddress.IPv4Address)
     except ValueError:
@@ -514,7 +617,7 @@ def valid_ip(ip):
 
 
 class LanLink:
-    """The same line-based request/response as Link, over a TCP connection on the local network."""
+    """Line-based request/response over a TCP connection to the display."""
 
     def __init__(self, reader, writer, on_open=lambda _request: None, on_closed=lambda: None):
         self.reader, self.writer = reader, writer
@@ -561,42 +664,3 @@ class LanLink:
         self.closed = True
         self.reading.cancel()
         self.writer.close()
-
-
-class Link:
-    """Line-based request/response over the RX and TX characteristics."""
-
-    def __init__(self, client, on_open=lambda _request: None):
-        self.client = client
-        self.on_open = on_open
-        self.pending = b""
-        self.replies = asyncio.Queue()
-        self.sent = None
-        self.icons_sent = set()
-        self.closed = False  # Bluetooth reports a drop through the client's disconnected callback
-
-    def on_notify(self, _sender, data):
-        self.pending += bytes(data)
-        *lines, self.pending = self.pending.split(b"\n")
-        for line in lines:
-            try:
-                message = json.loads(line)
-            except ValueError:
-                continue
-            # Taps on the display arrive unsolicited; everything else answers our last request.
-            if isinstance(message, dict) and "open" in message:
-                self.on_open(message)
-            else:
-                self.replies.put_nowait(message)
-
-    async def request(self, message, timeout=10):
-        while not self.replies.empty():
-            self.replies.get_nowait()
-        data = (json.dumps(message, separators=(",", ":")) + "\n").encode()
-        chunk = max(20, self.client.mtu_size - 3)
-        for i in range(0, len(data), chunk):
-            await self.client.write_gatt_char(RX, data[i:i + chunk], response=True)
-        try:
-            return await asyncio.wait_for(self.replies.get(), timeout)
-        except asyncio.TimeoutError:
-            return None

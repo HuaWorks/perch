@@ -17,18 +17,6 @@ FILES = {
     "distlib-0.4.0-py2.py3-none-any.whl": "9659f7d87e46584a30b5780e43ac7a2143098441670ff0a49d5f9034c54a6c16",
     "wxpython-4.3.2-cp314-cp314-win_amd64.whl": "03c20c625acd9bc97f1fbe12db8ba74c35a20306c1ae04480d4c4c2af62ca499",
     "numpy-2.5.5-cp314-cp314-win_amd64.whl": "20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710",
-    # Bluetooth LE for the desk display (bleak and its WinRT bindings)
-    "bleak-3.1.0-py3-none-any.whl": "3cb08e03039f6e477c276252540416b287d4e3de63a86732780ff93a2f6e73ef",
-    "typing_extensions-4.16.0-py3-none-any.whl": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
-    "winrt_runtime-4.2.1-cp314-cp314-win_amd64.whl": "a098bbf9aa226427213cb65c2271a7973ea6e630acba191cbda5ade48be74caa",
-    "winrt_windows_devices_bluetooth-4!10.0.28000.2957-py3-none-any.whl": "e39bcddf747396e2da78cb8c3d00c3e51214e5f1a9dc213fc009434c5264bbea",
-    "winrt_windows_devices_bluetooth_advertisement-4!10.0.28000.2957-py3-none-any.whl": "ddf2b1bd17e92a63c892273fceb2a4aba3263123cba7be979b51e93ff7d7e32c",
-    "winrt_windows_devices_bluetooth_genericattributeprofile-4!10.0.28000.2957-py3-none-any.whl": "3e95b316a941106fd8193dead1a31e6abf9f118efceb58da2388e943fcf5f6d8",
-    "winrt_windows_devices_enumeration-4!10.0.28000.2957-py3-none-any.whl": "0d76f1961bede3dfaf92939ca16edb882daa97bf6481e2dadc8174fec64e7a7e",
-    "winrt_windows_devices_radios-4!10.0.28000.2957-py3-none-any.whl": "466c47b468c381192218a6f8744d3f2966b43acd710f004bb8a4b4e4e1bcbf88",
-    "winrt_windows_foundation-4!10.0.28000.2957-py3-none-any.whl": "0669de7ce480806a0f9a46d005837799e37f1738911b54c4bc04788b37974e69",
-    "winrt_windows_foundation_collections-4!10.0.28000.2957-py3-none-any.whl": "0401c1b6ed512d1fdad8ba1571698e9000ebee6a69781db9a01994ffcc54a503",
-    "winrt_windows_storage_streams-4!10.0.28000.2957-py3-none-any.whl": "e113832320f2e7f8b09cedfb400cb7eaf0ac769ad1f2038ddbe88801497916c4",
 }
 
 

@@ -188,7 +188,7 @@ class Tray(wx.adv.TaskBarIcon):
         sync = display.AppendCheckItem(wx.ID_ANY, "同步到屏幕")
         sync.Check(self.frame.display.enabled)
         menu.Bind(wx.EVT_MENU, lambda event: self.frame.toggle_display(event.IsChecked()), sync)
-        if self.frame.display.status in ("key-unavailable", "unpaired", "denied"):
+        if self.frame.display.status in ("key-unavailable", "unpaired"):
             resume = display.Append(wx.ID_ANY, "恢复同步…")
             menu.Bind(wx.EVT_MENU, lambda _: self.frame.toggle_display(True), resume)
         pair = display.Append(wx.ID_ANY, "配对屏幕…")
@@ -246,7 +246,7 @@ class Board(wx.Frame):
         self.running_tools = {}
         self.tools = {}
         self.offline = offline
-        # Desk display sync over Bluetooth (same protocol as the macOS app).
+        # Desk display sync over the local network (same protocol as the macOS app). Off until turned on.
         self.display = display_sync.DisplaySync(
             on_change=lambda: None,  # the tray menu reads the status each time it opens
             load_key=lambda: provider_keys.load_target(display_sync.KEY_TARGET),
@@ -841,7 +841,8 @@ class Board(wx.Frame):
     def pair_display(self):
         if self.closing:
             return
-        dialog = wx.TextEntryDialog(self, "屏幕没配对过时会直接显示 6 位配对码；配对新电脑时，在屏幕的设置页点「配对」显示配对码。",
+        dialog = wx.TextEntryDialog(self, "屏幕没配对过时会直接显示 6 位配对码；配对新电脑时，在屏幕的设置页点「配对」显示配对码。\n"
+                                          "找不到屏幕时，可以在配对码后面空一格，加上屏幕上显示的 IP。",
                                     "配对屏幕")
         try:
             if dialog.ShowModal() != wx.ID_OK:

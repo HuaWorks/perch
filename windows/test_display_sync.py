@@ -3,11 +3,30 @@ import hashlib
 import hmac
 import json
 import threading
+import time
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 import display_sync
 import quota
+
+
+class FakeBoard:
+    """The display's side of pairing, as in the firmware's pairing.cpp."""
+
+    def __init__(self, code):
+        self.code, self.k, self.key = code, None, None
+
+    def answer(self, message):
+        if message["cmd"] == "pair":
+            secret = bytes(range(32))
+            pub, their = display_sync.x25519(secret), bytes.fromhex(message["pub"])
+            self.k = display_sync.pairing_secret(self.code, display_sync.x25519(secret, their), their, pub)
+            return {"pair": "pub", "pub": pub.hex()}
+        if hmac.compare_digest(message["proof"], display_sync.label_mac(self.k, "computer")):
+            self.key = display_sync.label_mac(self.k, "key")
+            return {"pair": "ok", "proof": display_sync.label_mac(self.k, "display")}
+        return {"pair": "fail", "reason": "code"}
 
 
 class DisplaySyncTests(unittest.TestCase):
@@ -105,7 +124,7 @@ class DisplaySyncTests(unittest.TestCase):
     def test_pairing_names_this_computer(self):
         sync = display_sync.DisplaySync.__new__(display_sync.DisplaySync)
         finished = Mock()
-        sync.pair_request = ("123456", None)
+        sync.pair_request = ("123456", None, None)
         sync.finish_pairing = finished
         link = Mock(request=AsyncMock(return_value={"pair": "fail", "reason": "full"}))
         asyncio.run(sync.do_pair(link))
@@ -140,37 +159,123 @@ class DisplaySyncTests(unittest.TestCase):
         self.assertIsNone(second)
         self.assertEqual(taps[0]["open"], "Codex")
 
-    def test_host_from_the_display_enables_the_network(self):
-        sync = display_sync.DisplaySync.__new__(display_sync.DisplaySync)
-        sync.key, sync.recent_seqs, sync.used_opens = "ab" * 32, [], set()
-        sync.latest, sync.status, sync.on_change = {"v": 1}, "connected", Mock()
-        sync.host, sync.ip, sync.lan_retry = None, None, 1e12
-        answer = {"ok": 1, "host": "qitai-8c02f4", "ip": "192.168.0.115"}
-        link = Mock(icons_sent=set(), request=AsyncMock(return_value=answer))
-        self.assertTrue(asyncio.run(sync.send(link)))
-        self.assertEqual((sync.host, sync.ip), ("qitai-8c02f4", "192.168.0.115"))
-        self.assertEqual(sync.lan_retry, 0.0)
-        link.request = AsyncMock(return_value={"ok": 2, "host": "bad host;", "ip": "192.168.0.9"})
-        asyncio.run(sync.send(link))
-        self.assertEqual((sync.host, sync.ip), ("qitai-8c02f4", "192.168.0.115"))
-        sync.lan_retry = 1e12
-        link.request = AsyncMock(return_value={"ok": 3, "host": "qitai-8c02f4", "ip": "999.1.1.1"})
-        asyncio.run(sync.send(link))
-        self.assertEqual((sync.host, sync.ip), ("qitai-8c02f4", None))  # a bad IP is dropped, the name stays
-        self.assertEqual(sync.lan_retry, 0.0)
+    def test_x25519_matches_rfc_7748(self):
+        alice = bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+        bob = bytes.fromhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+        self.assertEqual(display_sync.x25519(alice).hex(),
+                         "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+        self.assertEqual(display_sync.x25519(alice, display_sync.x25519(bob)).hex(),
+                         "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
 
-    def test_network_is_tried_at_most_once_a_minute(self):
+    def test_pairing_proves_the_code_without_sending_it(self):
+        for typed, result in (("123456", None), ("654321", "配对码不正确")):
+            board = FakeBoard("123456")
+            sync = display_sync.DisplaySync.__new__(display_sync.DisplaySync)
+            sync.pair_request, sync.recent_seqs, sync.used_opens = (typed, None, Mock()), [], set()
+            sync.finish_pairing, sync.save_key = Mock(), Mock()
+            link = Mock(request=AsyncMock(side_effect=board.answer))
+            asyncio.run(sync.do_pair(link))
+            sent = json.dumps([call.args[0] for call in link.request.await_args_list])
+            self.assertNotIn("123456", sent)
+            failure = sync.finish_pairing.call_args.args[0]
+            if result is None:
+                self.assertIsNone(failure)
+                self.assertEqual(sync.key, board.key)
+                sync.save_key.assert_called_once_with(board.key)
+                self.assertNotIn(board.key, sent)
+            else:
+                self.assertIn(result, failure)
+                self.assertIsNone(board.key)
+
+    def test_pairing_rejects_a_display_that_does_not_know_the_code(self):
+        board = FakeBoard("123456")
+        def lying(message):
+            answer = board.answer(message)
+            if answer.get("proof"):
+                answer["proof"] = "00" * 32
+            return answer
         sync = display_sync.DisplaySync.__new__(display_sync.DisplaySync)
-        sync.key, sync.enabled, sync.pair_request, sync.host, sync.lan_retry = "ab" * 32, True, None, None, 0.0
-        sync.ip = None
-        self.assertIsNone(asyncio.run(sync.open_lan()))  # no host yet
-        sync.host, sync.ip = "qitai-none", "192.0.2.1"
-        with patch.object(display_sync.asyncio, "open_connection", AsyncMock(side_effect=OSError)) as connect:
-            self.assertIsNone(asyncio.run(sync.open_lan()))
-            self.assertIsNone(asyncio.run(sync.open_lan()))
-        # the IP first, then the name, and nothing more within the minute
-        self.assertEqual([call.args for call in connect.await_args_list],
-                         [("192.0.2.1", display_sync.LAN_PORT), ("qitai-none.local", display_sync.LAN_PORT)])
+        sync.pair_request, sync.finish_pairing, sync.save_key = ("123456", None, Mock()), Mock(), Mock()
+        asyncio.run(sync.do_pair(Mock(request=AsyncMock(side_effect=lying))))
+        self.assertIn("干扰", sync.finish_pairing.call_args.args[0])
+        sync.save_key.assert_not_called()
+
+    def test_pair_input_takes_an_optional_ip(self):
+        parse = display_sync.parse_pair_input
+        self.assertEqual(parse("123456"), ("123456", None))
+        self.assertEqual(parse(" 123 456 "), ("123456", None))
+        self.assertEqual(parse("123456 192.168.0.213"), ("123456", "192.168.0.213"))
+        self.assertEqual(parse("123 456，192.168.0.213"), ("123456", "192.168.0.213"))
+        self.assertEqual(parse("12345"), (None, None))
+
+    def test_display_is_found_only_with_the_right_key(self):
+        key, other = "ab" * 32, "cd" * 32
+
+        async def scenario(asking_key):
+            loop = asyncio.get_running_loop()
+            asked = []
+
+            class Board(asyncio.DatagramProtocol):
+                def connection_made(self, transport):
+                    self.transport = transport
+
+                def datagram_received(self, data, addr):
+                    q = json.loads(data)
+                    asked.append(q)
+                    text = f"find\n{q['t']}\n{q['nonce']}".encode()
+                    if hmac.compare_digest(q["sig"], hmac.new(bytes.fromhex(key), text, hashlib.sha256).hexdigest()):
+                        sig = hmac.new(bytes.fromhex(key), f"here\n{q['t']}\n{q['nonce']}".encode(),
+                                       hashlib.sha256).hexdigest()
+                        self.transport.sendto(json.dumps({"a": "here", "t": q["t"], "nonce": q["nonce"],
+                                                          "sig": sig}).encode(), addr)
+
+            transport, _ = await loop.create_datagram_endpoint(Board, local_addr=("127.0.0.1", 0))
+            port = transport.get_extra_info("sockname")[1]
+            with patch.object(display_sync, "LAN_PORT", port):
+                found = await display_sync.find_display(asking_key, "127.0.0.1", timeout=0.6)
+            transport.close()
+            return found, asked
+
+        found, asked = asyncio.run(scenario(key))
+        self.assertEqual(found, "127.0.0.1")
+        self.assertNotIn(key, json.dumps(asked))
+        found, asked = asyncio.run(scenario(other))
+        self.assertIsNone(found)
+        self.assertEqual(len(asked), 3)  # asked again when there was no answer
+
+    def test_network_connects_to_where_the_display_answered(self):
+        sync = display_sync.DisplaySync.__new__(display_sync.DisplaySync)
+        sync.key, sync.enabled, sync.pair_request, sync.ip = "ab" * 32, False, None, None
+        with patch.object(display_sync, "find_display", AsyncMock(return_value="192.0.2.1")) as find:
+            self.assertIsNone(asyncio.run(sync.open_lan()))  # sync is off: no question at all
+            find.assert_not_awaited()
+            sync.enabled = True
+            with patch.object(display_sync.asyncio, "open_connection", AsyncMock(side_effect=OSError)) as connect:
+                self.assertIsNone(asyncio.run(sync.open_lan()))
+        self.assertEqual(connect.await_args.args, ("192.0.2.1", display_sync.LAN_PORT))
+        self.assertEqual(sync.ip, "192.0.2.1")
+
+    def test_searching_starts_only_when_sync_is_turned_on(self):
+        find = AsyncMock(return_value=None)
+        with patch.object(display_sync, "find_display", find), patch.object(display_sync, "SEARCH_INTERVAL", 0.05):
+            sync = display_sync.DisplaySync(lambda: None, Mock(return_value="ab" * 32), Mock())
+            try:
+                time.sleep(0.3)
+                find.assert_not_awaited()  # off by default: the network is not asked
+                sync.set_enabled(True)
+                deadline = time.time() + 2
+                while find.await_count < 3 and time.time() < deadline:
+                    time.sleep(0.02)
+                self.assertGreaterEqual(find.await_count, 3)  # asked again while not found
+                self.assertIn("正在寻找屏幕", sync.status_text())
+                sync.set_enabled(False)
+                time.sleep(0.15)
+                count = find.await_count
+                time.sleep(0.3)
+                self.assertEqual(find.await_count, count)  # turned off: no more questions
+            finally:
+                sync.close()
+                sync.thread.join(2)
 
     def test_snapshot_lists_shortcut_tools(self):
         result = display_sync.snapshot({}, {}, [], ["Codex", "VS Code", "Claude Code"],
@@ -226,7 +331,7 @@ class DisplaySyncTests(unittest.TestCase):
         self.flush(sync)
         opened.assert_called_once_with("Codex")
         for _ in range(4):
-            self.assertIn("已通过蓝牙连接", sync.status_text())
+            self.assertIn("已通过 Wi-Fi 连接", sync.status_text())
         read.assert_called_once_with()
         sync.set_enabled(False)
         self.assertTrue(stopped.wait(2))
@@ -261,21 +366,6 @@ class DisplaySyncTests(unittest.TestCase):
         sync.set_enabled(True)
         self.assertTrue(scanning.wait(2))
         self.assertEqual(read.call_count, 4)
-
-    def test_permission_denial_waits_for_resume(self):
-        read = Mock(return_value="ab" * 32)
-        sync, scanning, _ = self.create_sync(read)
-        denied = threading.Event()
-        sync.on_change = lambda: denied.set() if sync.status == "denied" else None
-        with patch.object(sync, "session", AsyncMock(side_effect=PermissionError())) as scan:
-            sync.set_enabled(True)
-            self.assertTrue(denied.wait(2))
-            sync.update({"v": 1})
-            self.flush(sync)
-            scan.assert_awaited_once()
-        sync.set_enabled(True)
-        self.assertTrue(scanning.wait(2))
-        read.assert_called_once_with()
 
 
 if __name__ == "__main__":

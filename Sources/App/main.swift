@@ -186,9 +186,10 @@ private final class LauncherPanel: NSPanel {
     @objc private func pairDisplay() {
         let alert = NSAlert()
         alert.messageText = "配对屏幕"
-        alert.informativeText = "屏幕没配对过时会直接显示 6 位配对码；配对新电脑时，在屏幕的设置页点「配对」显示配对码。"
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
-        field.placeholderString = "6 位配对码"
+        alert.informativeText = "屏幕没配对过时会直接显示 6 位配对码；配对新电脑时，在屏幕的设置页点「配对」显示配对码。\n"
+            + "找不到屏幕时，可以在配对码后面空一格，加上屏幕上显示的 IP。"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.placeholderString = "6 位配对码（可加 IP）"
         alert.accessoryView = field
         alert.addButton(withTitle: "配对")
         alert.addButton(withTitle: "取消")
