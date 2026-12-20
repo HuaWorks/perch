@@ -1,6 +1,6 @@
 """Mirror quotas, today's tokens and the shortcut tools to the ESP32 desk display over Bluetooth LE.
 
-Same protocol as Sources/Features/Display/DisplaySync.swift. Messages are single-line JSON
+Same protocol as macos/Sources/Features/Display/DisplaySync.swift. Messages are single-line JSON
 written to RX (split by MTU) and answered on TX notifications:
     {"cmd":"pair","code":"123456"}                          -> {"pair":"ok","key":"<hex>"}
     {"cmd":"snap","seq":N,"body":"<snapshot>","sig":"<hex>"} -> {"ok":N} | {"ok":N,"need":["vscode"]} | {"err":"auth"}

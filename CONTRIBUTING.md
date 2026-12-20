@@ -4,15 +4,15 @@ Bug reports, feature suggestions, documentation fixes, and pull requests are wel
 
 ## Report a problem or propose a feature
 
-Search [existing issues](https://github.com/HuaWorks/agent-daily-tools/issues) first. If there is no match, [open an issue](https://github.com/HuaWorks/agent-daily-tools/issues/new/choose). For a bug, include the app version, OS and architecture, the affected tool or service, and steps to reproduce it. Remove API keys, account identifiers, and private session content from any logs or screenshots.
+Search [existing issues](https://github.com/HuaWorks/perch/issues) first. If there is no match, [open an issue](https://github.com/HuaWorks/perch/issues/new/choose). For a bug, include the app version, OS and architecture, the affected tool or service, and steps to reproduce it. Remove API keys, account identifiers, and private session content from any logs or screenshots.
 
 ## Build from source
 
 Clone the repository and install the Go toolchain specified in [go.mod](shared/usage/go.mod) and Python 3.9 or later. macOS also requires Xcode Command Line Tools.
 
 ```sh
-git clone https://github.com/HuaWorks/agent-daily-tools.git
-cd agent-daily-tools
+git clone https://github.com/HuaWorks/perch.git
+cd perch
 ```
 
 On macOS, run:
@@ -34,7 +34,7 @@ Extract `build/Perch-Windows-x64.zip` and open `Perch.exe` to test the packaged 
 
 | Area | Location | Check |
 | --- | --- | --- |
-| macOS panel and service cards | [Sources](Sources/) | Run `./build.sh` and exercise the affected behavior in the panel. |
+| macOS panel and service cards | [macos/Sources](macos/Sources/) | Run `./build.sh` and exercise the affected behavior in the panel. |
 | Windows app and packaging | [windows](windows/) | Run `python -m unittest discover -s windows -p "test_*.py"` on Windows and check the portable package for UI or packaging changes. |
 | Shared log parsing, storage, and reporting | [shared/usage](shared/usage/) | Run `go test ./...` from `shared/usage/`. |
 

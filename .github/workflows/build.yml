@@ -24,10 +24,10 @@ jobs:
         run: go test ./...
       - name: Build universal macOS app and DMG
         env:
-          DAILYTOOLS_UNIVERSAL: '1'
+          PERCH_UNIVERSAL: '1'
         run: |
           ./build.sh
-          architectures=$(lipo -archs 'build/Perch.app/Contents/MacOS/QuotaBoard')
+          architectures=$(lipo -archs 'build/Perch.app/Contents/MacOS/Perch')
           [[ "$architectures" == 'x86_64 arm64' || "$architectures" == 'arm64 x86_64' ]]
           lipo -archs 'build/Perch.app/Contents/MacOS/usage-core' | grep -Eq '^(arm64 x86_64|x86_64 arm64)$'
           python3 scripts/check-packaged-usage.py 'build/Perch.app'
@@ -37,6 +37,6 @@ jobs:
         run: ./scripts/check-mac-install-name.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: agent-daily-tools-macos-test
+          name: perch-macos-test
           path: build/Perch-test.dmg
           if-no-files-found: error

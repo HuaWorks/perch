@@ -6,11 +6,11 @@
 
 If you use more than one coding agent, keep your tools and usage in a single floating panel. Open the agent you need, see which account is close to its limit, and check how many tokens you used today.
 
-[简体中文](README.zh-CN.md) · [Service setup](#service-setup) · [Contributing](CONTRIBUTING.md) · [Report an issue](https://github.com/HuaWorks/agent-daily-tools/issues/new/choose)
+[简体中文](README.zh-CN.md) · [Service setup](#service-setup) · [Contributing](CONTRIBUTING.md) · [Report an issue](https://github.com/HuaWorks/perch/issues/new/choose)
 
 ## Download and install
 
-Choose your platform on [GitHub Releases](https://github.com/HuaWorks/agent-daily-tools/releases/latest).
+Choose your platform on [GitHub Releases](https://github.com/HuaWorks/perch/releases/latest).
 
 Perch was previously called Agent Daily Tools. On the first launch after updating, Perch renames `Agent Daily Tools.app` to `Perch.app` in the system or user Applications folder, then reopens at the new path and refreshes its icon. If the name is taken or macOS prevents the rename, the app continues at its existing location.
 
@@ -58,7 +58,7 @@ The app calculates daily token usage on your computer from supported clients' lo
 
 ## Contribute
 
-Bug reports, feature ideas, and pull requests are welcome. See the [contribution guide](CONTRIBUTING.md) for source builds and tests and the [release guide](docs/releasing.md) for maintainer instructions. [Open an issue](https://github.com/HuaWorks/agent-daily-tools/issues/new/choose)
+Bug reports, feature ideas, and pull requests are welcome. See the [contribution guide](CONTRIBUTING.md) for source builds and tests and the [release guide](docs/releasing.md) for maintainer instructions. [Open an issue](https://github.com/HuaWorks/perch/issues/new/choose)
 
 ## License
 

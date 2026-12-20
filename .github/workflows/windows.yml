@@ -49,6 +49,6 @@ jobs:
           python windows/check_upgrade.py
       - uses: actions/upload-artifact@v4
         with:
-          name: agent-daily-tools-windows-x64
+          name: perch-windows-x64
           path: build/Perch-Windows-x64.zip
           if-no-files-found: error

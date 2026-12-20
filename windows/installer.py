@@ -17,7 +17,7 @@ from package import ROOT, CACHE, OUTPUT
 
 SDK = "WinSparkle-0.9.4"
 DIGEST = "6037df37fc263bd1650a1c4949681a9d40ffe991d01f35892a406cb5d103c976"
-REPO = "https://github.com/HuaWorks/agent-daily-tools"
+REPO = "https://github.com/HuaWorks/perch"
 NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 INSTALL_ARGS = "/SILENT /SP- /NORESTART /RELAUNCH=1"
 ET.register_namespace("sparkle", NS)

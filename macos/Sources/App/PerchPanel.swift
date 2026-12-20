@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct DailyToolsPanel: View {
+struct PerchPanel: View {
     @ObservedObject var board: Board
     let display: DisplaySync
     let pairDisplay: () -> Void
@@ -44,7 +44,7 @@ struct DailyToolsPanel: View {
         HStack(spacing: 5) {
             HStack(spacing: 5) {
                 Image("perch").resizable().frame(width: 22, height: 22).accessibilityHidden(true)
-                Text(DailyToolsApp.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                Text(PerchApp.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
             }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: 24)

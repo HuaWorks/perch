@@ -6,11 +6,11 @@
 
 如果你每天在多个 AI 编程工具间切换，可以把常用工具和使用情况放在同一个悬浮面板里。需要时一键切换，看一眼哪个账号快到额度上限，也能随时了解今天用了多少 Token。
 
-[English](README.md) · [服务配置](#服务配置) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/HuaWorks/agent-daily-tools/issues/new/choose)
+[English](README.md) · [服务配置](#服务配置) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/HuaWorks/perch/issues/new/choose)
 
 ## 下载安装
 
-从 [GitHub Releases](https://github.com/HuaWorks/agent-daily-tools/releases/latest) 下载适用于你电脑的安装包。
+从 [GitHub Releases](https://github.com/HuaWorks/perch/releases/latest) 下载适用于你电脑的安装包。
 
 栖台 Perch 原名 Agent Daily Tools。macOS 更新后首次启动时，会把系统或用户「应用程序」目录里的 `Agent Daily Tools.app` 自动改为 `Perch.app`，并从新位置重新打开、刷新图标。如果目标名称已被占用，或系统禁止更名，应用会继续从原位置启动。
 
@@ -58,7 +58,7 @@ macOS 和 Windows 安装版默认自动检查、下载并安装新版本。macOS
 
 ## 参与贡献
 
-欢迎反馈问题、建议功能或提交 PR。源码构建和测试步骤见[贡献指南](CONTRIBUTING.md)，签名与发布流程见[维护者发布指南](docs/releasing.md)。[提交 Issue](https://github.com/HuaWorks/agent-daily-tools/issues/new/choose)
+欢迎反馈问题、建议功能或提交 PR。源码构建和测试步骤见[贡献指南](CONTRIBUTING.md)，签名与发布流程见[维护者发布指南](docs/releasing.md)。[提交 Issue](https://github.com/HuaWorks/perch/issues/new/choose)
 
 ## 许可证
 

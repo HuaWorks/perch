@@ -1,4 +1,4 @@
-module github.com/HuaWorks/agent-daily-tools/shared/usage
+module github.com/HuaWorks/perch/shared/usage
 
 go 1.26.11
 
