@@ -13,17 +13,17 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: shared/usage/go.mod
           cache-dependency-path: shared/usage/go.sum
       - name: Test shared usage rules and database compatibility
         working-directory: shared/usage
         run: go test ./...
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
       - run: python -m unittest discover -s windows -p test_*.py
@@ -47,7 +47,7 @@ jobs:
         run: |
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'Updater Smoke Data'
           python windows/check_upgrade.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: perch-windows-x64
           path: build/Perch-Windows-x64.zip
