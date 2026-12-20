@@ -22,6 +22,8 @@ jobs:
       - name: Test shared usage rules and database compatibility
         working-directory: shared/usage
         run: go test ./...
+      - name: Check existing display pairing and silent Keychain access
+        run: ./scripts/check-display-key.sh
       - name: Build universal macOS app and DMG
         env:
           PERCH_UNIVERSAL: '1'

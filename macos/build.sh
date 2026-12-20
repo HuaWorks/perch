@@ -32,6 +32,7 @@ for arch in "${architectures[@]}"; do
     helpers+=("$helper")
     executable="build/Perch-$arch"
     swiftc -swift-version 5 -O -target "$target" -module-cache-path "$PWD/build/module-cache" \
+        -import-objc-header macos/Sources/Features/Display/LoginKeychain.h \
         "${swift_flags[@]}" \
         macos/Sources/**/*.swift -o "$executable"
     executables+=("$executable")
