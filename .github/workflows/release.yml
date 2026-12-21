@@ -19,7 +19,7 @@ jobs:
     runs-on: windows-latest
     environment: macos-release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -28,9 +28,9 @@ jobs:
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
-          name: agent-daily-tools-windows-x64
+          name: perch-windows-x64
           path: build
       - name: Build per-user Windows installer
         env:
@@ -41,7 +41,7 @@ jobs:
           SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: python windows/installer.py sign ($env:GITHUB_REF_NAME.Substring(1)) build/windows-update
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-update
           path: build/windows-update/*
@@ -55,11 +55,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: shared/usage/go.mod
           cache-dependency-path: shared/usage/go.sum
@@ -68,14 +68,14 @@ jobs:
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-          echo "DAILYTOOLS_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-          echo "DAILYTOOLS_SPARKLE_DIR=$RUNNER_TEMP/sparkle" >> "$GITHUB_ENV"
+          echo "PERCH_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "PERCH_SPARKLE_DIR=$RUNNER_TEMP/sparkle" >> "$GITHUB_ENV"
       - name: Fetch pinned Sparkle release
-        run: ./scripts/fetch-sparkle.sh "$DAILYTOOLS_SPARKLE_DIR"
+        run: ./scripts/fetch-sparkle.sh "$PERCH_SPARKLE_DIR"
       - name: Sign and notarize universal DMG
         env:
-          DAILYTOOLS_UNIVERSAL: '1'
-          DAILYTOOLS_SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          PERCH_UNIVERSAL: '1'
+          PERCH_SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
           MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -89,17 +89,17 @@ jobs:
         shell: bash
         run: ./scripts/sign-appcast.sh
       - name: Download tested Windows portable build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
-          name: agent-daily-tools-windows-x64
+          name: perch-windows-x64
           path: build/windows-release
       - name: Prepare Windows release asset
         working-directory: build/windows-release
         run: |
-          name="Perch-$DAILYTOOLS_VERSION-Windows-x64.zip"
+          name="Perch-$PERCH_VERSION-Windows-x64.zip"
           mv Perch-Windows-x64.zip "$name"
           shasum -a 256 "$name" > "$name.sha256"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: windows-update
           path: build/windows-update

@@ -12,22 +12,24 @@ jobs:
   build:
     runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: shared/usage/go.mod
           cache-dependency-path: shared/usage/go.sum
       - name: Test shared usage rules and database compatibility
         working-directory: shared/usage
         run: go test ./...
+      - name: Check existing display pairing and silent Keychain access
+        run: ./scripts/check-display-key.sh
       - name: Build universal macOS app and DMG
         env:
-          DAILYTOOLS_UNIVERSAL: '1'
+          PERCH_UNIVERSAL: '1'
         run: |
           ./build.sh
-          architectures=$(lipo -archs 'build/Perch.app/Contents/MacOS/QuotaBoard')
+          architectures=$(lipo -archs 'build/Perch.app/Contents/MacOS/Perch')
           [[ "$architectures" == 'x86_64 arm64' || "$architectures" == 'arm64 x86_64' ]]
           lipo -archs 'build/Perch.app/Contents/MacOS/usage-core' | grep -Eq '^(arm64 x86_64|x86_64 arm64)$'
           python3 scripts/check-packaged-usage.py 'build/Perch.app'
@@ -35,8 +37,8 @@ jobs:
           hdiutil verify build/Perch-test.dmg
       - name: Verify migration from the original Mac installation name
         run: ./scripts/check-mac-install-name.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: agent-daily-tools-macos-test
+          name: perch-macos-test
           path: build/Perch-test.dmg
           if-no-files-found: error

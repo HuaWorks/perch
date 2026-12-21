@@ -1,17 +1,18 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/build-env.sh
 
 : "${SPARKLE_PRIVATE_KEY:?Missing Sparkle signing key}"
-: "${DAILYTOOLS_SPARKLE_DIR:?Missing Sparkle tools}"
-: "${DAILYTOOLS_VERSION:?Missing release version}"
+: "${PERCH_SPARKLE_DIR:?Missing Sparkle tools}"
+: "${PERCH_VERSION:?Missing release version}"
 key=$SPARKLE_PRIVATE_KEY
 unset SPARKLE_PRIVATE_KEY
-archive="Perch-$DAILYTOOLS_VERSION.dmg"
-url="https://github.com/HuaWorks/agent-daily-tools/releases/download/v$DAILYTOOLS_VERSION/$archive"
-printf '%s' "$key" | "$DAILYTOOLS_SPARKLE_DIR/bin/generate_appcast" --ed-key-file - \
+archive="Perch-$PERCH_VERSION.dmg"
+url="https://github.com/HuaWorks/perch/releases/download/v$PERCH_VERSION/$archive"
+printf '%s' "$key" | "$PERCH_SPARKLE_DIR/bin/generate_appcast" --ed-key-file - \
     --download-url-prefix "${url%/*}/" --maximum-deltas 0 build/release
-signature=$(python3 - "$url" "$DAILYTOOLS_VERSION" <<'PYTHON'
+signature=$(python3 - "$url" "$PERCH_VERSION" <<'PYTHON'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -31,7 +32,7 @@ if not signature:
 print(signature)
 PYTHON
 )
-printf '%s' "$key" | "$DAILYTOOLS_SPARKLE_DIR/bin/sign_update" --verify --ed-key-file - \
+printf '%s' "$key" | "$PERCH_SPARKLE_DIR/bin/sign_update" --verify --ed-key-file - \
     "build/release/$archive" "$signature"
-printf '%s' "$key" | "$DAILYTOOLS_SPARKLE_DIR/bin/sign_update" --verify --ed-key-file - \
+printf '%s' "$key" | "$PERCH_SPARKLE_DIR/bin/sign_update" --verify --ed-key-file - \
     build/release/appcast.xml

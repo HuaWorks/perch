@@ -5,7 +5,7 @@ import Combine
 import Sparkle
 #endif
 
-enum DailyToolsApp {
+enum PerchApp {
     static let name = "栖台 Perch"
 }
 
@@ -19,7 +19,7 @@ private final class LauncherPanel: NSPanel {
     private var settingsWindow: NSWindow?
     private var floatingSubscription: AnyCancellable?
     var panel: NSPanel!
-    var host: NSHostingView<DailyToolsPanel>!
+    var host: NSHostingView<PerchPanel>!
     var item: NSStatusItem!
     var resizeSubscription: AnyCancellable?
     var timer: Timer?
@@ -62,7 +62,7 @@ private final class LauncherPanel: NSPanel {
     private func startPanel() {
         installMainMenu()
         panel = LauncherPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-        panel.title = DailyToolsApp.name
+        panel.title = PerchApp.name
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -71,7 +71,7 @@ private final class LauncherPanel: NSPanel {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.becomesKeyOnlyIfNeeded = false
         panel.level = board.floating ? .floating : .normal
-        host = NSHostingView(rootView: DailyToolsPanel(
+        host = NSHostingView(rootView: PerchPanel(
             board: board,
             display: display,
             pairDisplay: { [weak self] in self?.pairDisplay() },
@@ -87,8 +87,8 @@ private final class LauncherPanel: NSPanel {
         mark?.size = NSSize(width: 19, height: 19)
         mark?.isTemplate = true
         item.button?.image = mark
-        item.button?.setAccessibilityLabel(DailyToolsApp.name)
-        item.button?.toolTip = DailyToolsApp.name
+        item.button?.setAccessibilityLabel(PerchApp.name)
+        item.button?.toolTip = PerchApp.name
         let menu = NSMenu()
         showing = menu.addItem(withTitle: "隐藏面板", action: #selector(toggle), keyEquivalent: "")
         pin = menu.addItem(withTitle: "浮在其他窗口上方", action: #selector(togglePin), keyEquivalent: "")
@@ -105,7 +105,7 @@ private final class LauncherPanel: NSPanel {
         _ = updater // Start Sparkle at launch even when the menus are never opened.
 #endif
         menu.addItem(.separator())
-        menu.addItem(withTitle: "退出 " + DailyToolsApp.name, action: #selector(quit), keyEquivalent: "q")
+        menu.addItem(withTitle: "退出 " + PerchApp.name, action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items { entry.target = self }
         item.menu = menu
         presentPanel(useDefaultPosition: !restored)
@@ -118,12 +118,12 @@ private final class LauncherPanel: NSPanel {
     }
     private func installMainMenu() {
         let main = NSMenu()
-        let application = NSMenu(title: DailyToolsApp.name)
-        main.addItem(withTitle: DailyToolsApp.name, action: nil, keyEquivalent: "").submenu = application
+        let application = NSMenu(title: PerchApp.name)
+        main.addItem(withTitle: PerchApp.name, action: nil, keyEquivalent: "").submenu = application
         func command(_ menu: NSMenu, _ title: String, _ action: Selector, key: String = "") {
             menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
         }
-        command(application, "关于 " + DailyToolsApp.name, #selector(showAbout))
+        command(application, "关于 " + PerchApp.name, #selector(showAbout))
         application.addItem(.separator())
         command(application, "设置…", #selector(showSettings), key: ",")
         application.addItem(displayMenu())
@@ -131,8 +131,8 @@ private final class LauncherPanel: NSPanel {
         addUpdateCommands(to: application)
 #endif
         application.addItem(.separator())
-        application.addItem(withTitle: "隐藏 " + DailyToolsApp.name, action: #selector(NSApplication.hide(_:)), keyEquivalent: "h").target = NSApp
-        command(application, "退出 " + DailyToolsApp.name, #selector(quit), key: "q")
+        application.addItem(withTitle: "隐藏 " + PerchApp.name, action: #selector(NSApplication.hide(_:)), keyEquivalent: "h").target = NSApp
+        command(application, "退出 " + PerchApp.name, #selector(quit), key: "q")
 
         let edit = NSMenu(title: "编辑")
         main.addItem(withTitle: edit.title, action: nil, keyEquivalent: "").submenu = edit

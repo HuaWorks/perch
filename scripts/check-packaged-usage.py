@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
                        "import json,sys; from usage import read_report; print(json.dumps(read_report('history',sys.argv[1])))", db)
         assert json.loads(snapshot) == first
     else:
-        text = run(bundle / "Contents/MacOS/QuotaBoard", "--usage-today")
+        text = run(bundle / "Contents/MacOS/Perch", "--usage-today")
         assert "deepseek-fixture 30" in text, text
     log.unlink()
     assert report("history") == first

@@ -21,3 +21,21 @@
 | Variable | `SPARKLE_PUBLIC_KEY` | 与私钥配对的 Sparkle 公钥 |
 
 使用 Sparkle 的 `generate_keys` 生成本项目专用的密钥对，并安全备份私钥。给已经通过 CI 并实际安装验证的 `main` 提交打递增版本标签，例如 `v1.0.0`。推送标签后，发布流程会签名、公证、附加公证票据，并发布双端安装包及签名更新清单。发布后可在已安装的旧版 macOS 应用中选择「检查更新…」，或在 Windows 安装版的托盘菜单中检查更新。
+
+## 旧版升级兼容性
+
+旧版客户端仍从 `HuaWorks/agent-daily-tools` 下载更新。请保留 GitHub 的仓库重定向，避免用旧名称新建仓库。每次正式发布后，确认新旧地址的两份清单内容一致，并从旧版安装测试升级。
+
+```bash
+set -e
+for feed in appcast.xml windows-appcast.xml; do
+  for repo in agent-daily-tools perch; do
+    curl -fsSL "https://github.com/HuaWorks/$repo/releases/latest/download/$feed" -o "build/$repo-$feed"
+  done
+  cmp "build/agent-daily-tools-$feed" "build/perch-$feed"
+done
+```
+
+保留 macOS 的 Bundle ID、钥匙串服务名、窗口位置键和历史数据库路径。Windows 保留 Inno Setup AppId、安装及数据目录、凭据名称、单实例标识和 WinSparkle 注册表路径。两端沿用原更新签名密钥。升级时检查历史用量、偏好设置、API 密钥和屏幕配对是否仍可用。
+
+构建和签名脚本优先读取 `PERCH_*` 变量，未设置时兼容原来的 `DAILYTOOLS_*` 变量。根目录的 `./build.sh` 转发到 `macos/build.sh`，产物仍在根目录的 `build/` 下。

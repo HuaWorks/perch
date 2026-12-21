@@ -46,8 +46,8 @@ app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()
 SWIFT
-swiftc -swift-version 5 -module-cache-path build/module-cache Sources/App/LegacyInstallation.swift "$stage/main.swift" -o "$old/Contents/MacOS/Probe"
-cp Info.plist "$old/Contents/Info.plist"
+swiftc -swift-version 5 -module-cache-path build/module-cache macos/Sources/App/LegacyInstallation.swift "$stage/main.swift" -o "$old/Contents/MacOS/Probe"
+cp macos/Info.plist "$old/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string "local.perch.migration-test.$(uuidgen)" "$old/Contents/Info.plist"
 plutil -replace CFBundleExecutable -string Probe "$old/Contents/Info.plist"
 

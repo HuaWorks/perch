@@ -8,7 +8,7 @@ from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
 
-RELEASES = "https://github.com/HuaWorks/agent-daily-tools/releases/latest"
+RELEASES = "https://github.com/HuaWorks/perch/releases/latest"
 FEED = RELEASES + "/download/windows-appcast.xml"
 
 

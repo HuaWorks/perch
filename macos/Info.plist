@@ -5,7 +5,7 @@
 <key>CFBundleName</key><string>栖台 Perch</string>
 <key>CFBundleDisplayName</key><string>栖台 Perch</string>
 <key>CFBundleIconFile</key><string>perch.icns</string>
-<key>CFBundleExecutable</key><string>QuotaBoard</string>
+<key>CFBundleExecutable</key><string>Perch</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>

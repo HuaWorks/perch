@@ -1,6 +1,6 @@
 """Mirror quotas, today's tokens and the shortcut tools to the ESP32 desk display over the local network.
 
-Same protocol as Sources/Features/Display/DisplaySync.swift. Messages are single-line JSON over a TCP
+Same protocol as macos/Sources/Features/Display/DisplaySync.swift. Messages are single-line JSON over a TCP
 connection to the display's port 7788 (the display must be on the same Wi-Fi; no Bluetooth is used).
 Pairing exchanges X25519 keys and proves the 6-digit code on both sides, so neither the code nor the key
 ever goes over the network:
